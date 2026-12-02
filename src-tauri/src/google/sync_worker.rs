@@ -1,0 +1,846 @@
+use std::collections::{BTreeMap, HashMap};
+use std::sync::atomic::Ordering;
+use std::sync::RwLock;
+use std::time::Duration;
+
+use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use serde_json::{json, Value};
+use tauri::{AppHandle, Emitter, Manager};
+use tokio::sync::mpsc::UnboundedReceiver;
+use uuid::Uuid;
+
+use crate::db::{Db, NewSyncQueueOp, SyncQueueAction, SyncQueueEntity, SyncQueueOp, SyncQueueStatus};
+use crate::google::auth::{
+    ensure_valid_access_token, load_oauth_status, AuthTokenOutcome, KeyringStore,
+    GOOGLE_TOKEN_ENDPOINT,
+};
+use crate::google::calendar_api::{
+    event_to_google_json, ApiError, CalendarApiClient, GOOGLE_CALENDAR_API_BASE,
+};
+use crate::google::tasks_api::{TasksApiClient, GOOGLE_TASKS_API_BASE};
+use crate::models::{
+    AppError, CalendarRecord, ConflictEntityType, ConflictStatus, DataChangedPayload, EventRecord,
+    Provenance, ReminderRule, SendUpdates, SyncStateKind, SyncStatusDto, TaskRecord,
+};
+use crate::state::{AppState, DesktopSignal, SyncSignal};
+
+const BACKOFF_SECS: [i64; 5] = [10, 30, 120, 600, 1800];
+const POLL_INTERVAL_SECS: u64 = 180;
+const PULL_THROTTLE_SECS: i64 = 15;
+
+#[derive(Debug, Clone)]
+pub struct SyncEndpoints {
+    pub calendar_base: String,
+    pub tasks_base: String,
+    pub token_endpoint: String,
+}
+
+impl SyncEndpoints {
+    pub fn google_prod() -> Self {
+        Self {
+            calendar_base: GOOGLE_CALENDAR_API_BASE.to_string(),
+            tasks_base: GOOGLE_TASKS_API_BASE.to_string(),
+            token_endpoint: GOOGLE_TOKEN_ENDPOINT.to_string(),
+        }
+    }
+}
+
+pub struct SyncEngine {
+    pub db: Db,
+    pub cal_api: CalendarApiClient,
+    pub tasks_api: TasksApiClient,
+}
+
+impl SyncEngine {
+    pub fn new(db: Db, http: reqwest::Client, endpoints: SyncEndpoints) -> Self {
+        Self {
+            db,
+            cal_api: CalendarApiClient::new(http.clone(), endpoints.calendar_base),
+            tasks_api: TasksApiClient::new(http, endpoints.tasks_base),
+        }
+    }
+
+    pub async fn flush_queue(&self, access_token: &str, now: DateTime<Utc>) -> Result<(), AppError> {
+        let ops = self.db.list_pending_sync_ops()?;
+        if ops.is_empty() {
+            return Ok(());
+        }
+
+        let mut groups: BTreeMap<String, Vec<SyncQueueOp>> = BTreeMap::new();
+        let mut group_order: Vec<String> = Vec::new();
+        for op in ops {
+            if !groups.contains_key(&op.txn_group_id) {
+                group_order.push(op.txn_group_id.clone());
+            }
+            groups.entry(op.txn_group_id.clone()).or_default().push(op);
+        }
+
+        for grp_id in group_order {
+            let group_ops = match groups.get(&grp_id) {
+                Some(g) => g,
+                None => continue,
+            };
+            if group_ops.iter().any(|op| op.status == SyncQueueStatus::Blocked) {
+                continue;
+            }
+            if let Some(head) = group_ops.first() {
+                if let Some(retry_after) = &head.retry_after {
+                    if let Ok(dt) = DateTime::parse_from_rfc3339(retry_after) {
+                        if dt.with_timezone(&Utc) > now {
+                            continue;
+                        }
+                    }
+                }
+            }
+
+            // Re-read each step before executing so prior remap_event_id / remap_task_id updates in this group are visible!
+            for initial_op in group_ops {
+                let fresh_ops = self.db.list_pending_sync_ops()?;
+                let Some(op) = fresh_ops.into_iter().find(|o| o.id == initial_op.id) else {
+                    continue;
+                };
+                self.db.mark_sync_op_in_flight(&op.id)?;
+
+                match self.execute_single_op(access_token, &op, now).await {
+                    Ok(()) => {
+                        self.db.delete_sync_op(&op.id)?;
+                    }
+                    Err(ApiError::Conflict { status, body }) => {
+                        self.handle_push_conflict(access_token, &op, status, &body, now)
+                            .await?;
+                        self.db.delete_sync_op(&op.id)?;
+                    }
+                    Err(ApiError::Unauthorized(msg)) => {
+                        let retry_at = (now + ChronoDuration::seconds(BACKOFF_SECS[0]))
+                            .format("%Y-%m-%dT%H:%M:%SZ")
+                            .to_string();
+                        self.db
+                            .mark_sync_op_retry(&op.id, op.retry_count + 1, &retry_at, &msg, false)?;
+                        return Err(AppError::auth(msg));
+                    }
+                    Err(err @ (ApiError::Retryable { .. } | ApiError::Network(_))) => {
+                        let next_count = op.retry_count + 1;
+                        let delay_secs = BACKOFF_SECS[(op.retry_count as usize).min(BACKOFF_SECS.len() - 1)];
+                        let retry_at = (now + ChronoDuration::seconds(delay_secs))
+                            .format("%Y-%m-%dT%H:%M:%SZ")
+                            .to_string();
+                        let blocked = next_count >= 5;
+                        self.db.mark_sync_op_retry(
+                            &op.id,
+                            next_count,
+                            &retry_at,
+                            &err.to_string(),
+                            blocked,
+                        )?;
+                        // Stop only this txn_group_id so dependent steps wait; unrelated groups continue!
+                        break;
+                    }
+                    Err(err) => {
+                        let retry_at = now.format("%Y-%m-%dT%H:%M:%SZ").to_string();
+                        self.db.mark_sync_op_retry(
+                            &op.id,
+                            op.retry_count + 1,
+                            &retry_at,
+                            &err.to_string(),
+                            true,
+                        )?;
+                        break;
+                    }
+                }
+            }
+        }
+
+        Ok(())
+    }
+
+    async fn execute_single_op(
+        &self,
+        access_token: &str,
+        op: &SyncQueueOp,
+        _now: DateTime<Utc>,
+    ) -> Result<(), ApiError> {
+        let payload: Value =
+            serde_json::from_str(&op.payload_json).map_err(|e| ApiError::Parse(e.to_string()))?;
+
+        match op.entity_type {
+            SyncQueueEntity::Calendar => {
+                if op.action == SyncQueueAction::Patch {
+                    let reminders: Vec<ReminderRule> = payload
+                        .get("defaultReminders")
+                        .and_then(|v| serde_json::from_value(v.clone()).ok())
+                        .unwrap_or_default();
+                    self.cal_api
+                        .patch_calendar_list_reminders(access_token, &op.entity_id, &reminders)
+                        .await?;
+                }
+            }
+            SyncQueueEntity::Event => {
+                let cal_id = payload
+                    .get("calendarId")
+                    .and_then(|v| v.as_str())
+                    .ok_or_else(|| ApiError::Parse("Missing calendarId in queue payload".to_string()))?;
+                let send_updates = payload
+                    .get("sendUpdates")
+                    .and_then(|v| v.as_str())
+                    .and_then(SendUpdates::from_db);
+                let create_meet = payload
+                    .get("createMeet")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                let expected_etag = payload.get("expectedEtag").and_then(|v| v.as_str());
+
+                match op.action {
+                    SyncQueueAction::Create => {
+                        let mut ev: EventRecord = payload
+                            .get("event")
+                            .and_then(|v| serde_json::from_value(v.clone()).ok())
+                            .or_else(|| self.db.get_event(&op.entity_id).ok().flatten())
+                            .ok_or_else(|| ApiError::Parse("Missing event for create op".to_string()))?;
+
+                        let remote_ev = self
+                            .cal_api
+                            .create_event(access_token, cal_id, &ev, create_meet, send_updates)
+                            .await?;
+
+                        if op.entity_id != remote_ev.id {
+                            self.db
+                                .remap_event_id(&op.entity_id, &remote_ev.id)
+                                .map_err(|e| ApiError::Parse(e.message))?;
+                        }
+                        ev = remote_ev;
+                        ev.pending_meet = false;
+                        ev.pending_send_updates = None;
+                        self.db
+                            .upsert_event(&ev)
+                            .map_err(|e| ApiError::Parse(e.message))?;
+                    }
+                    SyncQueueAction::Patch | SyncQueueAction::Update => {
+                        let local_ev = self.db.get_event(&op.entity_id).ok().flatten();
+                        let patch_body = if let Some(ev_val) = payload.get("event") {
+                            let ev: EventRecord = serde_json::from_value(ev_val.clone())
+                                .map_err(|e| ApiError::Parse(e.to_string()))?;
+                            event_to_google_json(&ev, create_meet)
+                        } else {
+                            let mut obj = json!({});
+                            if let Some(rrule) = payload.get("rrule").and_then(|v| v.as_str()) {
+                                let mut lines =
+                                    vec![format!("RRULE:{}", rrule.trim_start_matches("RRULE:"))];
+                                if let Some(ex) = payload.get("exdate").and_then(|v| v.as_array()) {
+                                    let strs: Vec<&str> = ex.iter().filter_map(|x| x.as_str()).collect();
+                                    if !strs.is_empty() {
+                                        lines.push(format!("EXDATE:{}", strs.join(",")));
+                                    }
+                                }
+                                if let Some(rd) = payload.get("rdate").and_then(|v| v.as_array()) {
+                                    let strs: Vec<&str> = rd.iter().filter_map(|x| x.as_str()).collect();
+                                    if !strs.is_empty() {
+                                        lines.push(format!("RDATE:{}", strs.join(",")));
+                                    }
+                                }
+                                obj["recurrence"] = json!(lines);
+                            }
+                            obj
+                        };
+
+                        let tz = local_ev
+                            .as_ref()
+                            .map(|e| e.start_tz.as_str())
+                            .unwrap_or("UTC");
+                        let res = self
+                            .cal_api
+                            .patch_event_json(
+                                access_token,
+                                cal_id,
+                                &op.entity_id,
+                                tz,
+                                &patch_body,
+                                expected_etag,
+                                create_meet,
+                                send_updates,
+                            )
+                            .await;
+
+                        let remote_ev = match res {
+                            Ok(ev) => ev,
+                            Err(ApiError::Client { status: 404, .. }) => {
+                                // Fallback lookup if custom TZ instance ID differed from deterministic Google ID.
+                                if let (Some(master_id), Some(orig_start)) = (
+                                    payload.get("masterId").and_then(|v| v.as_str()),
+                                    payload.get("originalStartTime").and_then(|v| v.as_str()),
+                                ) {
+                                    if let Some(real_id) = self
+                                        .cal_api
+                                        .find_instance_id(access_token, cal_id, master_id, orig_start)
+                                        .await?
+                                    {
+                                        if real_id != op.entity_id {
+                                            self.db
+                                                .remap_event_id(&op.entity_id, &real_id)
+                                                .map_err(|e| ApiError::Parse(e.message))?;
+                                        }
+                                        self.cal_api
+                                            .patch_event_json(
+                                                access_token,
+                                                cal_id,
+                                                &real_id,
+                                                tz,
+                                                &patch_body,
+                                                None,
+                                                create_meet,
+                                                send_updates,
+                                            )
+                                            .await?
+                                    } else {
+                                        return Err(ApiError::Client {
+                                            status: 404,
+                                            body: "Instance not found".to_string(),
+                                        });
+                                    }
+                                } else {
+                                    return Err(ApiError::Client {
+                                        status: 404,
+                                        body: "Event not found".to_string(),
+                                    });
+                                }
+                            }
+                            Err(e) => return Err(e),
+                        };
+
+                        self.db
+                            .upsert_event(&remote_ev)
+                            .map_err(|e| ApiError::Parse(e.message))?;
+                    }
+                    SyncQueueAction::ReparentException => {
+                        let master_id = payload
+                            .get("masterId")
+                            .and_then(|v| v.as_str())
+                            .ok_or_else(|| ApiError::Parse("Missing masterId for reparent".to_string()))?;
+                        let orig_start = payload
+                            .get("originalStartTime")
+                            .and_then(|v| v.as_str())
+                            .ok_or_else(|| ApiError::Parse("Missing originalStartTime".to_string()))?;
+                        let mut ev: EventRecord = payload
+                            .get("event")
+                            .and_then(|v| serde_json::from_value(v.clone()).ok())
+                            .or_else(|| self.db.get_event(&op.entity_id).ok().flatten())
+                            .ok_or_else(|| ApiError::Parse("Missing event for reparent".to_string()))?;
+                        ev.recurring_event_id = Some(master_id.to_string());
+                        ev.original_start_time = Some(orig_start.to_string());
+
+                        let remote_ev = if op.entity_id.starts_with("local_") {
+                            self.cal_api
+                                .create_event(access_token, cal_id, &ev, create_meet, send_updates)
+                                .await?
+                        } else {
+                            let body = event_to_google_json(&ev, create_meet);
+                            self.cal_api
+                                .patch_event_json(
+                                    access_token,
+                                    cal_id,
+                                    &op.entity_id,
+                                    &ev.start_tz,
+                                    &body,
+                                    None,
+                                    create_meet,
+                                    send_updates,
+                                )
+                                .await?
+                        };
+                        if op.entity_id != remote_ev.id {
+                            self.db
+                                .remap_event_id(&op.entity_id, &remote_ev.id)
+                                .map_err(|e| ApiError::Parse(e.message))?;
+                        }
+                        self.db
+                            .upsert_event(&remote_ev)
+                            .map_err(|e| ApiError::Parse(e.message))?;
+                    }
+                    SyncQueueAction::Rsvp => {
+                        let attendees = payload.get("attendees").cloned().unwrap_or_else(|| json!([]));
+                        let patch_body = json!({ "attendees": attendees });
+                        let remote_ev = self
+                            .cal_api
+                            .patch_event_json(
+                                access_token,
+                                cal_id,
+                                &op.entity_id,
+                                "UTC",
+                                &patch_body,
+                                None,
+                                false,
+                                None,
+                            )
+                            .await?;
+                        self.db
+                            .upsert_event(&remote_ev)
+                            .map_err(|e| ApiError::Parse(e.message))?;
+                    }
+                    SyncQueueAction::Delete => {
+                        self.cal_api
+                            .delete_event(access_token, cal_id, &op.entity_id, send_updates)
+                            .await?;
+                    }
+                }
+            }
+            SyncQueueEntity::TaskList => {}
+            SyncQueueEntity::Task => {
+                let tl_id = payload
+                    .get("taskListId")
+                    .and_then(|v| v.as_str())
+                    .ok_or_else(|| ApiError::Parse("Missing taskListId".to_string()))?;
+                match op.action {
+                    SyncQueueAction::Create => {
+                        let task: TaskRecord = payload
+                            .get("task")
+                            .and_then(|v| serde_json::from_value(v.clone()).ok())
+                            .or_else(|| self.db.get_task(&op.entity_id).ok().flatten())
+                            .ok_or_else(|| ApiError::Parse("Missing task for create".to_string()))?;
+                        let remote = self.tasks_api.create_task(access_token, tl_id, &task).await?;
+                        if op.entity_id != remote.id {
+                            self.db
+                                .remap_task_id(&op.entity_id, &remote.id)
+                                .map_err(|e| ApiError::Parse(e.message))?;
+                        }
+                        self.db
+                            .upsert_task(&remote)
+                            .map_err(|e| ApiError::Parse(e.message))?;
+                    }
+                    SyncQueueAction::Update | SyncQueueAction::Patch => {
+                        let task: TaskRecord = payload
+                            .get("task")
+                            .and_then(|v| serde_json::from_value(v.clone()).ok())
+                            .or_else(|| self.db.get_task(&op.entity_id).ok().flatten())
+                            .ok_or_else(|| ApiError::Parse("Missing task for update".to_string()))?;
+                        let remote = self
+                            .tasks_api
+                            .patch_task(access_token, tl_id, &op.entity_id, &task)
+                            .await?;
+                        self.db
+                            .upsert_task(&remote)
+                            .map_err(|e| ApiError::Parse(e.message))?;
+                    }
+                    SyncQueueAction::Delete => {
+                        self.tasks_api
+                            .delete_task(access_token, tl_id, &op.entity_id)
+                            .await?;
+                    }
+                    SyncQueueAction::Rsvp | SyncQueueAction::ReparentException => {}
+                }
+            }
+        }
+        Ok(())
+    }
+
+    async fn handle_push_conflict(
+        &self,
+        access_token: &str,
+        op: &SyncQueueOp,
+        status: u16,
+        _body: &str,
+        now: DateTime<Utc>,
+    ) -> Result<(), AppError> {
+        if op.entity_type != SyncQueueEntity::Event {
+            return Ok(());
+        }
+        let payload: Value = serde_json::from_str(&op.payload_json).unwrap_or_else(|_| json!({}));
+        let cal_id = payload
+            .get("calendarId")
+            .and_then(|v| v.as_str())
+            .unwrap_or("primary");
+
+        let local_ev = self
+            .db
+            .get_event_including_deleted(&op.entity_id)?
+            .or_else(|| {
+                payload
+                    .get("event")
+                    .and_then(|v| serde_json::from_value::<EventRecord>(v.clone()).ok())
+            });
+
+        if let Ok(remote_ev) = self
+            .cal_api
+            .get_event(access_token, cal_id, &op.entity_id, "UTC")
+            .await
+        {
+            let local_json = local_ev
+                .as_ref()
+                .map(|e| serde_json::to_string(e).unwrap_or_default())
+                .unwrap_or_else(|| op.payload_json.clone());
+            let remote_json = serde_json::to_string(&remote_ev)?;
+            self.db.upsert_event(&remote_ev)?;
+            self.db.insert_conflict(
+                ConflictEntityType::Event,
+                &remote_ev.id,
+                &remote_ev.summary,
+                &local_json,
+                &remote_json,
+                &format!("HTTP {status} etag conflict (LWW applied)"),
+                now,
+            )?;
+        }
+        Ok(())
+    }
+
+    pub async fn pull_all(
+        &self,
+        access_token: &str,
+        only_calendar_id: Option<&str>,
+        now: DateTime<Utc>,
+    ) -> Result<bool, AppError> {
+        let mut any_changed = false;
+
+        // 1. Pull calendar list
+        let remote_cals = self
+            .cal_api
+            .list_calendar_list(access_token)
+            .await
+            .map_err(|e| AppError::network(e.to_string()))?;
+        let existing_cals: HashMap<String, CalendarRecord> = self
+            .db
+            .list_calendars()?
+            .into_iter()
+            .map(|c| (c.id.clone(), c))
+            .collect();
+
+        for mut rcal in remote_cals {
+            if let Some(prev) = existing_cals.get(&rcal.id) {
+                rcal.is_selected = prev.is_selected;
+                rcal.all_day_default_reminders = prev.all_day_default_reminders.clone();
+                rcal.sync_token = prev.sync_token.clone();
+                rcal.has_sync_token = prev.has_sync_token;
+            }
+            self.db.upsert_calendar(&rcal)?;
+            any_changed = true;
+        }
+
+        // 2. Sync events ONLY for is_selected = true Google calendars (or specific lazy-synced calendar)
+        let current_cals = self.db.list_calendars()?;
+        for cal in current_cals {
+            if cal.provenance != Provenance::Google || !cal.is_selected {
+                continue;
+            }
+            if let Some(target_id) = only_calendar_id {
+                if cal.id != target_id {
+                    continue;
+                }
+            }
+
+            let page = match self
+                .cal_api
+                .list_events(
+                    access_token,
+                    &cal.id,
+                    &cal.time_zone,
+                    cal.sync_token.as_deref(),
+                )
+                .await
+            {
+                Ok(p) => p,
+                Err(ApiError::Gone(_)) => {
+                    self.db.set_calendar_sync_token(&cal.id, None)?;
+                    self.cal_api
+                        .list_events(access_token, &cal.id, &cal.time_zone, None)
+                        .await
+                        .map_err(|e| AppError::network(e.to_string()))?
+                }
+                Err(e) => return Err(AppError::network(e.to_string())),
+            };
+
+            for remote_ev in page.events {
+                apply_pulled_event_with_lww_check(&self.db, remote_ev, now)?;
+                any_changed = true;
+            }
+
+            if let Some(next_token) = page.next_sync_token {
+                self.db.set_calendar_sync_token(&cal.id, Some(&next_token))?;
+            }
+        }
+
+        // 3. Pull Google Task Lists & Tasks (when full pull)
+        if only_calendar_id.is_none() {
+            if let Ok(lists) = self.tasks_api.list_task_lists(access_token).await {
+                for tl in lists {
+                    self.db.upsert_task_list(&tl)?;
+                    if let Ok(tasks) = self.tasks_api.list_tasks(access_token, &tl.id).await {
+                        for task in tasks {
+                            self.db.upsert_task(&task)?;
+                            any_changed = true;
+                        }
+                    }
+                }
+            }
+        }
+
+        // 4. Prune expired 30-day conflicts
+        let now_iso = now.format("%Y-%m-%dT%H:%M:%SZ").to_string();
+        self.db.prune_expired_conflicts(&now_iso)?;
+
+        Ok(any_changed)
+    }
+}
+
+pub fn apply_pulled_event_with_lww_check(
+    db: &Db,
+    remote_ev: EventRecord,
+    now: DateTime<Utc>,
+) -> Result<(), AppError> {
+    if db.has_pending_queue_for_entity(SyncQueueEntity::Event, &remote_ev.id)? {
+        if let Some(local_ev) = db.get_event_including_deleted(&remote_ev.id)? {
+            if remote_ev.updated_at >= local_ev.updated_at {
+                let local_json = serde_json::to_string(&local_ev)?;
+                let remote_json = serde_json::to_string(&remote_ev)?;
+                db.delete_sync_ops_for_entity(SyncQueueEntity::Event, &remote_ev.id)?;
+                db.upsert_event(&remote_ev)?;
+                db.insert_conflict(
+                    ConflictEntityType::Event,
+                    &remote_ev.id,
+                    &remote_ev.summary,
+                    &local_json,
+                    &remote_json,
+                    "Remote change superseded pending offline edit (LWW applied)",
+                    now,
+                )?;
+                return Ok(());
+            }
+        }
+    }
+    db.upsert_event(&remote_ev)?;
+    Ok(())
+}
+
+pub fn restore_conflict(db: &Db, conflict_id: &str) -> Result<(), AppError> {
+    let conflict = db
+        .get_conflict(conflict_id)?
+        .ok_or_else(|| AppError::not_found("Sync conflict not found"))?;
+    let now_iso = Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string();
+
+    match conflict.entity_type {
+        ConflictEntityType::Event => {
+            let mut local_ev: EventRecord = serde_json::from_str(&conflict.local_snapshot_json)?;
+            let current_etag = db
+                .get_event_including_deleted(&conflict.entity_id)?
+                .and_then(|e| e.etag);
+            local_ev.etag = current_etag;
+            local_ev.updated_at = now_iso;
+            local_ev.deleted_at = None;
+            db.upsert_event(&local_ev)?;
+
+            db.enqueue_sync_ops(&[NewSyncQueueOp {
+                txn_group_id: Uuid::new_v4().to_string(),
+                step_index: 0,
+                entity_type: SyncQueueEntity::Event,
+                entity_id: local_ev.id.clone(),
+                action: SyncQueueAction::Patch,
+                payload_json: json!({
+                    "calendarId": local_ev.calendar_id,
+                    "event": local_ev,
+                    "expectedEtag": local_ev.etag,
+                })
+                .to_string(),
+            }])?;
+        }
+        ConflictEntityType::Calendar => {
+            let mut local_cal: CalendarRecord =
+                serde_json::from_str(&conflict.local_snapshot_json)?;
+            local_cal.updated_at = now_iso;
+            db.upsert_calendar(&local_cal)?;
+        }
+        ConflictEntityType::Task => {
+            let mut local_task: TaskRecord = serde_json::from_str(&conflict.local_snapshot_json)?;
+            local_task.updated_at = now_iso;
+            local_task.deleted_at = None;
+            db.upsert_task(&local_task)?;
+            db.enqueue_sync_ops(&[NewSyncQueueOp {
+                txn_group_id: Uuid::new_v4().to_string(),
+                step_index: 0,
+                entity_type: SyncQueueEntity::Task,
+                entity_id: local_task.id.clone(),
+                action: SyncQueueAction::Patch,
+                payload_json: json!({
+                    "taskListId": local_task.task_list_id,
+                    "task": local_task,
+                })
+                .to_string(),
+            }])?;
+        }
+    }
+
+    db.update_conflict_status(conflict_id, ConflictStatus::Restored)?;
+    Ok(())
+}
+
+pub fn dismiss_conflict(db: &Db, conflict_id: &str) -> Result<(), AppError> {
+    db.update_conflict_status(conflict_id, ConflictStatus::Dismissed)
+}
+
+pub fn refresh_sync_status_counts(db: &Db, lock: &RwLock<SyncStatusDto>) -> SyncStatusDto {
+    let pending = db.count_pending_sync_ops().unwrap_or(0);
+    let conflicts = db.count_open_conflicts().unwrap_or(0);
+    let mut guard = lock.write().expect("sync_status rwlock poisoned");
+    guard.pending_queue_count = pending;
+    guard.open_conflicts_count = conflicts;
+    guard.clone()
+}
+
+pub fn spawn_sync_worker(app: AppHandle, mut rx: UnboundedReceiver<SyncSignal>) {
+    tauri::async_runtime::spawn(async move {
+        let http = reqwest::Client::builder()
+            .timeout(Duration::from_secs(30))
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new());
+
+        let state = app.state::<AppState>();
+        let store = KeyringStore;
+        let engine = SyncEngine::new(state.db.clone(), http.clone(), SyncEndpoints::google_prod());
+
+        // Hydrate initial oauth status + prune expired conflicts at startup
+        let now_iso = Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string();
+        let _ = state.db.prune_expired_conflicts(&now_iso);
+        if let Ok(oauth) = load_oauth_status(&store) {
+            *state.oauth_status.write().expect("oauth rwlock") = oauth;
+        }
+        let initial_sync = refresh_sync_status_counts(&state.db, &state.sync_status);
+        let _ = app.emit("gcal://sync-status", &initial_sync);
+
+        let mut last_pull_at: Option<DateTime<Utc>> = None;
+        let mut interval = tokio::time::interval(Duration::from_secs(POLL_INTERVAL_SECS));
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+
+        loop {
+            if state.tray_quit_requested.load(Ordering::SeqCst) {
+                break;
+            }
+
+            enum Trigger {
+                PushOnly,
+                Pull { force: bool, cal_id: Option<String> },
+                Disconnect,
+            }
+
+            let trigger = tokio::select! {
+                _ = interval.tick() => Trigger::Pull { force: false, cal_id: None },
+                msg = rx.recv() => match msg {
+                    Some(SyncSignal::PushNow) => Trigger::PushOnly,
+                    Some(SyncSignal::PullNow { reason }) => {
+                        let force = reason == "manual" || reason == "os_wake" || reason == "oauth";
+                        Trigger::Pull { force, cal_id: None }
+                    }
+                    Some(SyncSignal::SyncCalendar(cal_id)) => {
+                        Trigger::Pull { force: true, cal_id: Some(cal_id) }
+                    }
+                    Some(SyncSignal::Disconnect) => Trigger::Disconnect,
+                    None => break,
+                }
+            };
+
+            if matches!(trigger, Trigger::Disconnect) {
+                if let Ok(oauth) = load_oauth_status(&store) {
+                    *state.oauth_status.write().expect("oauth rwlock") = oauth.clone();
+                    let _ = app.emit("gcal://oauth-state", &oauth);
+                }
+                let sync_dto = refresh_sync_status_counts(&state.db, &state.sync_status);
+                let _ = app.emit("gcal://sync-status", &sync_dto);
+                continue;
+            }
+
+            // Throttle non-forced pulls (e.g. repeated window opens within 15s)
+            if let Trigger::Pull { force: false, cal_id: None } = &trigger {
+                if let Some(prev) = last_pull_at {
+                    if (Utc::now() - prev).num_seconds() < PULL_THROTTLE_SECS {
+                        continue;
+                    }
+                }
+            }
+
+            let token = match ensure_valid_access_token(&http, &store, GOOGLE_TOKEN_ENDPOINT).await {
+                Ok(AuthTokenOutcome::Valid(t)) => t,
+                Ok(AuthTokenOutcome::NotConnected) => continue,
+                Ok(AuthTokenOutcome::InvalidGrant(msg)) => {
+                    if let Ok(mut oauth) = load_oauth_status(&store) {
+                        oauth.last_error = Some(msg.clone());
+                        *state.oauth_status.write().expect("oauth rwlock") = oauth.clone();
+                        let _ = app.emit("gcal://oauth-state", &oauth);
+                    }
+                    {
+                        let mut guard = state.sync_status.write().expect("sync rwlock");
+                        guard.state = SyncStateKind::Error;
+                        guard.last_error = Some(msg);
+                    }
+                    let sync_dto = refresh_sync_status_counts(&state.db, &state.sync_status);
+                    let _ = app.emit("gcal://sync-status", &sync_dto);
+                    continue;
+                }
+                Err(e) => {
+                    let mut guard = state.sync_status.write().expect("sync rwlock");
+                    guard.state = if e.retryable { SyncStateKind::Offline } else { SyncStateKind::Error };
+                    guard.last_error = Some(e.message);
+                    let dto = guard.clone();
+                    drop(guard);
+                    let _ = app.emit("gcal://sync-status", &dto);
+                    continue;
+                }
+            };
+
+            {
+                let mut guard = state.sync_status.write().expect("sync rwlock");
+                guard.state = SyncStateKind::Syncing;
+                guard.last_error = None;
+                let dto = guard.clone();
+                drop(guard);
+                let _ = app.emit("gcal://sync-status", &dto);
+            }
+
+            let now = Utc::now();
+            let mut changed = false;
+            let mut sync_err: Option<AppError> = None;
+
+            if let Err(e) = engine.flush_queue(&token, now).await {
+                sync_err = Some(e);
+            } else {
+                changed = true;
+            }
+
+            if sync_err.is_none() {
+                if let Trigger::Pull { cal_id, .. } = trigger {
+                    match engine.pull_all(&token, cal_id.as_deref(), now).await {
+                        Ok(pulled_changes) => {
+                            last_pull_at = Some(Utc::now());
+                            changed |= pulled_changes;
+                        }
+                        Err(e) => sync_err = Some(e),
+                    }
+                }
+            }
+
+            {
+                let mut guard = state.sync_status.write().expect("sync rwlock");
+                if let Some(err) = sync_err {
+                    guard.state = if err.retryable {
+                        SyncStateKind::Offline
+                    } else {
+                        SyncStateKind::Error
+                    };
+                    guard.last_error = Some(err.message);
+                } else {
+                    guard.state = SyncStateKind::Idle;
+                    guard.last_synced_at = Some(Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string());
+                    guard.last_error = None;
+                }
+            }
+
+            let final_sync = refresh_sync_status_counts(&state.db, &state.sync_status);
+            let _ = app.emit("gcal://sync-status", &final_sync);
+
+            if changed {
+                let _ = app.emit(
+                    "gcal://data-changed",
+                    DataChangedPayload {
+                        scopes: vec!["all".to_string()],
+                        reason: "google_sync".to_string(),
+                    },
+                );
+                let _ = state.desktop_tx.send(DesktopSignal::RefreshTaskbarAndReminders);
+            }
+        }
+    });
+}

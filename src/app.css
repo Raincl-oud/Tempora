@@ -1,1 +1,423 @@
 @import "tailwindcss";
+
+/* ==========================================================================
+   GCalender Design System — Google Calendar Material 3 (GM3) + Operate Mode
+   Motion Grammar: Emil Kowalski (GPU-only, zero scale(0), no transition:all)
+   ========================================================================== */
+
+:root {
+  color-scheme: light dark;
+
+  /* Light Mode Tokens (DESIGN.md) */
+  --bg-canvas: #ffffff;
+  --bg-surface: #f8fafd;
+  --bg-surface-hover: #eef3fc;
+  --bg-elevated: #ffffff;
+  --bg-scrim: rgba(15, 23, 42, 0.36);
+
+  --border-subtle: #dadce0;
+  --border-grid: #e8eaed;
+
+  --text-primary: #1f1f1f;
+  --text-secondary: #444746;
+  --text-muted: #5f6368;
+
+  --accent: #1a73e8;
+  --accent-hover: #1765cc;
+  --accent-container: #d3e3fd;
+  --on-accent-container: #041e49;
+  --on-accent: #ffffff;
+
+  --now-line: #ea4335;
+
+  --danger: #b3261e;
+  --danger-bg: #fce8e6;
+  --danger-border: #f2b8b5;
+  --warning: #9a5b00;
+  --warning-bg: #fef7e0;
+  --warning-border: #f6c96c;
+  --success: #137333;
+  --success-bg: #e6f4ea;
+  --success-border: #a8dab5;
+
+  --shadow-sm: 0 1px 2px rgba(60, 64, 67, 0.14), 0 1px 3px 1px rgba(60, 64, 67, 0.08);
+  --shadow-md: 0 4px 12px rgba(60, 64, 67, 0.14), 0 1px 4px rgba(60, 64, 67, 0.08);
+  --shadow-lg: 0 12px 32px rgba(60, 64, 67, 0.2), 0 2px 8px rgba(60, 64, 67, 0.1);
+
+  --scrollbar-thumb: rgba(95, 99, 104, 0.32);
+  --scrollbar-thumb-hover: rgba(95, 99, 104, 0.55);
+
+  /* Typography */
+  --font-sans: 'Plus Jakarta Sans', 'Inter', 'Segoe UI Variable Text', 'Segoe UI', system-ui, sans-serif;
+
+  /* Motion Grammar */
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
+  --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
+
+  --dur-press: 140ms;
+  --dur-popover: 180ms;
+  --dur-modal: 200ms;
+  --dur-drawer: 240ms;
+  --dur-view: 160ms;
+  --dur-check: 160ms;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg-canvas: #131314;
+    --bg-surface: #1e1f20;
+    --bg-surface-hover: #2a2c2e;
+    --bg-elevated: #282a2c;
+    --bg-scrim: rgba(0, 0, 0, 0.58);
+
+    --border-subtle: #3c4043;
+    --border-grid: #2d2f31;
+
+    --text-primary: #e3e3e3;
+    --text-secondary: #c4c7c5;
+    --text-muted: #9aa0a6;
+
+    --accent: #8ab4f8;
+    --accent-hover: #aecbfa;
+    --accent-container: #004a77;
+    --on-accent-container: #d3e3fd;
+    --on-accent: #041e49;
+
+    --now-line: #f28b82;
+
+    --danger: #f2b8b5;
+    --danger-bg: rgba(179, 38, 30, 0.24);
+    --danger-border: rgba(242, 184, 181, 0.4);
+    --warning: #fdd663;
+    --warning-bg: rgba(249, 171, 0, 0.16);
+    --warning-border: rgba(253, 214, 99, 0.35);
+    --success: #81c995;
+    --success-bg: rgba(19, 115, 51, 0.24);
+    --success-border: rgba(129, 201, 149, 0.38);
+
+    --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.35), 0 1px 3px 1px rgba(0, 0, 0, 0.25);
+    --shadow-md: 0 4px 12px rgba(0, 0, 0, 0.45), 0 1px 4px rgba(0, 0, 0, 0.3);
+    --shadow-lg: 0 12px 32px rgba(0, 0, 0, 0.56), 0 2px 8px rgba(0, 0, 0, 0.35);
+
+    --scrollbar-thumb: rgba(154, 160, 166, 0.28);
+    --scrollbar-thumb-hover: rgba(154, 160, 166, 0.5);
+  }
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg-canvas: #131314;
+  --bg-surface: #1e1f20;
+  --bg-surface-hover: #2a2c2e;
+  --bg-elevated: #282a2c;
+  --bg-scrim: rgba(0, 0, 0, 0.58);
+
+  --border-subtle: #3c4043;
+  --border-grid: #2d2f31;
+
+  --text-primary: #e3e3e3;
+  --text-secondary: #c4c7c5;
+  --text-muted: #9aa0a6;
+
+  --accent: #8ab4f8;
+  --accent-hover: #aecbfa;
+  --accent-container: #004a77;
+  --on-accent-container: #d3e3fd;
+  --on-accent: #041e49;
+
+  --now-line: #f28b82;
+
+  --danger: #f2b8b5;
+  --danger-bg: rgba(179, 38, 30, 0.24);
+  --danger-border: rgba(242, 184, 181, 0.4);
+  --warning: #fdd663;
+  --warning-bg: rgba(249, 171, 0, 0.16);
+  --warning-border: rgba(253, 214, 99, 0.35);
+  --success: #81c995;
+  --success-bg: rgba(19, 115, 51, 0.24);
+  --success-border: rgba(129, 201, 149, 0.38);
+
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.35), 0 1px 3px 1px rgba(0, 0, 0, 0.25);
+  --shadow-md: 0 4px 12px rgba(0, 0, 0, 0.45), 0 1px 4px rgba(0, 0, 0, 0.3);
+  --shadow-lg: 0 12px 32px rgba(0, 0, 0, 0.56), 0 2px 8px rgba(0, 0, 0, 0.35);
+
+  --scrollbar-thumb: rgba(154, 160, 166, 0.28);
+  --scrollbar-thumb-hover: rgba(154, 160, 166, 0.5);
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+}
+
+/* Motion Tiers */
+:root[data-motion="minimal"] {
+  --dur-press: 90ms;
+  --dur-popover: 120ms;
+  --dur-modal: 120ms;
+  --dur-drawer: 140ms;
+  --dur-view: 100ms;
+  --dur-check: 100ms;
+}
+
+:root[data-motion="off"] {
+  --dur-press: 0ms;
+  --dur-popover: 0ms;
+  --dur-modal: 0ms;
+  --dur-drawer: 0ms;
+  --dur-view: 0ms;
+  --dur-check: 0ms;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root:not([data-motion="full"]) {
+    --dur-press: 0ms;
+    --dur-popover: 110ms;
+    --dur-modal: 110ms;
+    --dur-drawer: 120ms;
+    --dur-view: 90ms;
+    --dur-check: 90ms;
+  }
+}
+
+/* Base Surface & Browser Surface Polish */
+html,
+body,
+#app {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  background-color: var(--bg-canvas);
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+  font-size: 13px;
+  line-height: 1.45;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+::selection {
+  background-color: var(--accent-container);
+  color: var(--on-accent-container);
+}
+
+* {
+  box-sizing: border-box;
+  scrollbar-width: thin;
+  scrollbar-color: var(--scrollbar-thumb) transparent;
+}
+
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background-color: var(--scrollbar-thumb);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background-color: var(--scrollbar-thumb-hover);
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+input,
+textarea,
+select {
+  caret-color: var(--accent);
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* High-frequency keyboard actions are strictly 0ms */
+.instant-surface,
+.instant-surface * {
+  transition-duration: 0ms !important;
+  animation-duration: 0ms !important;
+}
+
+/* Emil Kowalski Motion Primitives (GPU-only: transform, opacity, clip-path) */
+.gm3-pressable {
+  transition:
+    transform var(--dur-press) var(--ease-out),
+    background-color var(--dur-press) ease,
+    border-color var(--dur-press) ease,
+    color var(--dur-press) ease;
+}
+
+.gm3-pressable:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+:root[data-motion="minimal"] .gm3-pressable:active:not(:disabled),
+:root[data-motion="off"] .gm3-pressable:active:not(:disabled) {
+  transform: none;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .gm3-hover-surface:hover:not(:disabled) {
+    background-color: var(--bg-surface-hover);
+  }
+  .gm3-event-interactive:hover {
+    transform: translateY(-1px);
+    filter: brightness(0.98);
+  }
+  :root[data-motion="minimal"] .gm3-event-interactive:hover,
+  :root[data-motion="off"] .gm3-event-interactive:hover {
+    transform: none;
+  }
+}
+
+.gm3-drawer-right {
+  transform: translateX(0);
+  opacity: 1;
+  transition:
+    transform var(--dur-drawer) var(--ease-drawer),
+    opacity var(--dur-drawer) var(--ease-out);
+  @starting-style {
+    transform: translateX(100%);
+    opacity: 0.4;
+  }
+}
+
+.gm3-drawer-right[data-closing="true"] {
+  transform: translateX(100%);
+  opacity: 0;
+}
+
+:root[data-motion="minimal"] .gm3-drawer-right {
+  @starting-style {
+    transform: translateX(0);
+    opacity: 0;
+  }
+}
+
+:root[data-motion="minimal"] .gm3-drawer-right[data-closing="true"] {
+  transform: translateX(0);
+  opacity: 0;
+}
+
+.gm3-modal-surface {
+  transform-origin: center;
+  transform: scale(1);
+  opacity: 1;
+  transition:
+    transform var(--dur-modal) var(--ease-out),
+    opacity var(--dur-modal) var(--ease-out);
+  @starting-style {
+    transform: scale(0.96);
+    opacity: 0;
+  }
+}
+
+:root[data-motion="minimal"] .gm3-modal-surface {
+  @starting-style {
+    transform: scale(1);
+    opacity: 0;
+  }
+}
+
+.gm3-backdrop {
+  opacity: 1;
+  transition: opacity var(--dur-modal) var(--ease-out);
+  @starting-style {
+    opacity: 0;
+  }
+}
+
+.gm3-popover-surface {
+  transform-origin: var(--transform-origin, bottom right);
+  transform: translateY(0) scale(1);
+  opacity: 1;
+  transition:
+    transform var(--dur-popover) var(--ease-out),
+    opacity var(--dur-popover) var(--ease-out);
+  @starting-style {
+    transform: translateY(8px) scale(0.96);
+    opacity: 0;
+  }
+}
+
+:root[data-motion="minimal"] .gm3-popover-surface {
+  @starting-style {
+    transform: none;
+    opacity: 0;
+  }
+}
+
+.gm3-toast-surface {
+  transform: translateY(0);
+  opacity: 1;
+  transition:
+    transform var(--dur-popover) var(--ease-out),
+    opacity var(--dur-popover) var(--ease-out);
+  @starting-style {
+    transform: translateY(100%);
+    opacity: 0;
+  }
+}
+
+.gm3-toast-surface[data-closing="true"] {
+  transform: translateY(100%);
+  opacity: 0;
+}
+
+:root[data-motion="minimal"] .gm3-toast-surface {
+  @starting-style {
+    transform: none;
+    opacity: 0;
+  }
+}
+
+:root[data-motion="minimal"] .gm3-toast-surface[data-closing="true"] {
+  transform: none;
+  opacity: 0;
+}
+
+.gm3-view-stage {
+  opacity: 1;
+  transform: translateY(0);
+  transition: opacity var(--dur-view) var(--ease-out);
+  @starting-style {
+    opacity: 0.72;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root:not([data-motion="full"]) .gm3-drawer-right,
+  :root:not([data-motion="full"]) .gm3-modal-surface,
+  :root:not([data-motion="full"]) .gm3-popover-surface,
+  :root:not([data-motion="full"]) .gm3-toast-surface {
+    transform: none !important;
+  }
+}
+
+/* Task SVG Checkmark Draw */
+.task-check-path {
+  stroke-dasharray: 20;
+  stroke-dashoffset: 20;
+  transition: stroke-dashoffset var(--dur-check) var(--ease-out);
+}
+
+.task-check-path[data-checked="true"] {
+  stroke-dashoffset: 0;
+}
+
+/* Dragging elevation */
+.event-dragging {
+  z-index: 60 !important;
+  box-shadow: var(--shadow-lg);
+  opacity: 0.94;
+  cursor: grabbing;
+}

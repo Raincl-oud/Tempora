@@ -1,0 +1,657 @@
+import { events as tauriEvents, ipc } from '../ipc';
+import type {
+  AppError,
+  AppSettings,
+  CalendarRecord,
+  CalendarView,
+  CreateEventInput,
+  CreateTaskInput,
+  EditScope,
+  EventInstance,
+  MigrationPromptDto,
+  OAuthStatusDto,
+  RsvpStatus,
+  SendUpdates,
+  SyncConflictDto,
+  SyncStatusDto,
+  TaskbarHostStatus,
+  TaskListRecord,
+  TaskRecord,
+  ToastFocusPayload,
+  UpdateCalendarInput,
+  UpdateEventInput,
+  UpdateTaskInput,
+} from '../types';
+import {
+  addDaysLocal,
+  getMonthGridDates,
+  getWeekDates,
+  i18n,
+  startOfWeekLocal,
+  toUtcRfc3339,
+} from '../i18n.svelte';
+
+export const DEFAULT_SETTINGS: AppSettings = {
+  language: 'id',
+  theme: 'system',
+  density: 'comfortable',
+  animationMode: 'full',
+  defaultView: 'week',
+  weekStartsOn: 1,
+  timeFormat: '24h',
+  quickAddShortcut: 'Ctrl+Alt+N',
+  autostart: true,
+  snoozeMinutes: 5,
+  dailyTasksReminderEnabled: true,
+  dailyTasksReminderTime: '08:00',
+  taskbarWidgetEnabled: true,
+  taskbarPlacement: 'auto',
+  showTasksInAllDay: true,
+  leftSidebarOpen: true,
+  rightSidebarOpen: false,
+};
+
+export interface UndoToastItem {
+  id: number;
+  message: string;
+  undoLabel?: string;
+  onUndo?: () => Promise<void>;
+  closing: boolean;
+}
+
+export function isTauriRuntime(): boolean {
+  return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
+}
+
+export function extractErrorMessage(err: unknown, fallback: string): string {
+  if (typeof err === 'string') return err;
+  if (err && typeof err === 'object') {
+    const appErr = err as Partial<AppError>;
+    if (typeof appErr.message === 'string' && appErr.message.length > 0) {
+      return appErr.message;
+    }
+  }
+  return fallback;
+}
+
+export function getVisibleQueryRange(
+  anchor: Date,
+  view: CalendarView,
+  weekStartsOn: 0 | 1 | 6,
+): { start: Date; end: Date } {
+  if (view === 'day') {
+    const start = new Date(anchor.getFullYear(), anchor.getMonth(), anchor.getDate(), 0, 0, 0, 0);
+    return {
+      start: addDaysLocal(start, -1),
+      end: addDaysLocal(start, 2),
+    };
+  }
+  if (view === 'week') {
+    const weekStart = startOfWeekLocal(anchor, weekStartsOn);
+    return {
+      start: addDaysLocal(weekStart, -1),
+      end: addDaysLocal(weekStart, 8),
+    };
+  }
+  if (view === 'month') {
+    const grid = getMonthGridDates(anchor, weekStartsOn);
+    return {
+      start: addDaysLocal(grid[0], -1),
+      end: addDaysLocal(grid[grid.length - 1], 2),
+    };
+  }
+  // agenda: show 21 days starting from anchor
+  const start = new Date(anchor.getFullYear(), anchor.getMonth(), anchor.getDate(), 0, 0, 0, 0);
+  return {
+    start: addDaysLocal(start, -1),
+    end: addDaysLocal(start, 22),
+  };
+}
+
+class CalendarAppStore {
+  settings = $state<AppSettings>({ ...DEFAULT_SETTINGS });
+  calendars = $state<CalendarRecord[]>([]);
+  taskLists = $state<TaskListRecord[]>([]);
+  activeTaskListId = $state<string>('');
+  tasks = $state<TaskRecord[]>([]);
+  events = $state<EventInstance[]>([]);
+  upNextEvents = $state<EventInstance[]>([]);
+  conflicts = $state<SyncConflictDto[]>([]);
+
+  oauth = $state<OAuthStatusDto>({
+    state: 'disconnected',
+    accountEmail: null,
+    accountName: null,
+    hasClientCredentials: false,
+    clientIdPreview: null,
+    lastError: null,
+  });
+
+  sync = $state<SyncStatusDto>({
+    state: 'idle',
+    lastSyncedAt: null,
+    pendingQueueCount: 0,
+    openConflictsCount: 0,
+    lastError: null,
+  });
+
+  taskbarHost = $state<TaskbarHostStatus>({
+    mode: 'disabled',
+    width: 0,
+    height: 0,
+    dpi: 96,
+    reason: null,
+  });
+
+  pendingMigration = $state<MigrationPromptDto | null>(null);
+  pendingFocus = $state<ToastFocusPayload | null>(null);
+  isDemoMode = $state<boolean>(true);
+  localTimeZone = $state<string>(
+    typeof Intl !== 'undefined' ? Intl.DateTimeFormat().resolvedOptions().timeZone : 'UTC',
+  );
+
+  selectedDate = $state<Date>(new Date());
+  currentView = $state<CalendarView>('week');
+  loading = $state<boolean>(true);
+  errorBanner = $state<string | null>(null);
+  undoToast = $state<UndoToastItem | null>(null);
+
+  nowMs = $state<number>(Date.now());
+  systemPrefersDark = $state<boolean>(
+    typeof window !== 'undefined' &&
+      window.matchMedia?.('(prefers-color-scheme: dark)').matches === true,
+  );
+
+  isDark = $derived<boolean>(
+    this.settings.theme === 'dark' ||
+      (this.settings.theme === 'system' && this.systemPrefersDark),
+  );
+
+  selectedCalendarIds = $derived<string[]>(
+    this.calendars.filter((c) => c.isSelected).map((c) => c.id),
+  );
+
+  primaryCalendar = $derived<CalendarRecord | undefined>(
+    this.calendars.find((c) => c.isPrimary) ?? this.calendars[0],
+  );
+
+  openConflicts = $derived<SyncConflictDto[]>(
+    this.conflicts.filter((c) => c.status === 'open'),
+  );
+
+  private toastTimer: ReturnType<typeof setTimeout> | null = null;
+  private toastCloseTimer: ReturnType<typeof setTimeout> | null = null;
+  private toastSeq = 0;
+  private unlisteners: (() => void)[] = [];
+  private tickTimer: ReturnType<typeof setInterval> | null = null;
+  private mediaQuery: MediaQueryList | null = null;
+
+  applyDocumentAttributes(): void {
+    if (typeof document === 'undefined') return;
+    const root = document.documentElement;
+    root.dataset.theme = this.settings.theme;
+    root.dataset.motion = this.settings.animationMode;
+    root.dataset.density = this.settings.density;
+    i18n.setLanguage(this.settings.language);
+  }
+
+  async init(mode: 'main' | 'popover' | 'quickadd'): Promise<() => void> {
+    this.loading = true;
+    this.setupEnvironmentListeners();
+
+    if (isTauriRuntime()) {
+      await this.setupTauriEventListeners(mode);
+      try {
+        const boot = await ipc.getBootstrapState();
+        this.hydrateFromBootstrap(boot, mode);
+        if (mode === 'main') {
+          await Promise.all([
+            this.refreshEvents(),
+            this.refreshUpNext(),
+            this.refreshTasks(),
+            this.refreshConflicts(),
+          ]);
+        } else if (mode === 'popover') {
+          await this.refreshUpNext();
+        }
+      } catch (err) {
+        this.errorBanner = extractErrorMessage(err, i18n.dict.errors.loadFailed);
+      }
+    } else {
+      this.applyDocumentAttributes();
+    }
+
+    this.loading = false;
+    return () => this.dispose();
+  }
+
+  private setupEnvironmentListeners(): void {
+    if (typeof window !== 'undefined' && window.matchMedia) {
+      this.mediaQuery = window.matchMedia('(prefers-color-scheme: dark)');
+      this.systemPrefersDark = this.mediaQuery.matches;
+      const onThemeChange = (e: MediaQueryListEvent) => {
+        this.systemPrefersDark = e.matches;
+      };
+      this.mediaQuery.addEventListener('change', onThemeChange);
+      this.unlisteners.push(() => this.mediaQuery?.removeEventListener('change', onThemeChange));
+    }
+
+    this.tickTimer = setInterval(() => {
+      this.nowMs = Date.now();
+    }, 1000);
+  }
+
+  private async setupTauriEventListeners(mode: 'main' | 'popover' | 'quickadd'): Promise<void> {
+    const un1 = await tauriEvents.onDataChanged(async (payload) => {
+      const scopes = payload.scopes;
+      const all = scopes.includes('all');
+      if (all || scopes.includes('calendars')) {
+        const boot = await ipc.getBootstrapState();
+        this.calendars = boot.calendars;
+        this.taskLists = boot.taskLists;
+        this.isDemoMode = boot.isDemoMode;
+      }
+      if (all || scopes.includes('events')) {
+        if (mode === 'main') {
+          await Promise.all([this.refreshEvents(), this.refreshUpNext()]);
+        } else if (mode === 'popover') {
+          await this.refreshUpNext();
+        }
+      }
+      if ((all || scopes.includes('tasks')) && mode === 'main') {
+        await this.refreshTasks();
+      }
+      if (mode === 'main') {
+        await this.refreshConflicts();
+      }
+    });
+
+    const un2 = await tauriEvents.onSyncStatus((status) => {
+      this.sync = status;
+      if (mode === 'main' && status.openConflictsCount !== this.openConflicts.length) {
+        void this.refreshConflicts();
+      }
+    });
+
+    const un3 = await tauriEvents.onSettingsChanged((nextSettings) => {
+      this.settings = nextSettings;
+      this.applyDocumentAttributes();
+    });
+
+    const un4 = await tauriEvents.onOAuthState((status) => {
+      this.oauth = status;
+    });
+
+    const un5 = await tauriEvents.onMigrationPrompt((prompt) => {
+      this.pendingMigration = prompt;
+    });
+
+    const un6 = await tauriEvents.onToastFocus((focus) => {
+      this.pendingFocus = focus;
+      if (mode === 'popover') {
+        void this.refreshUpNext();
+      }
+    });
+
+    this.unlisteners.push(un1, un2, un3, un4, un5, un6);
+  }
+
+  private hydrateFromBootstrap(
+    boot: Awaited<ReturnType<typeof ipc.getBootstrapState>>,
+    mode: 'main' | 'popover' | 'quickadd',
+  ): void {
+    this.settings = boot.settings;
+    if (mode === 'main') {
+      this.currentView = boot.settings.defaultView;
+    }
+    this.calendars = boot.calendars;
+    this.taskLists = boot.taskLists;
+    if (!this.activeTaskListId || !boot.taskLists.some((l) => l.id === this.activeTaskListId)) {
+      const def = boot.taskLists.find((l) => l.isDefault) ?? boot.taskLists[0];
+      this.activeTaskListId = def?.id ?? '';
+    }
+    this.oauth = boot.oauth;
+    this.sync = boot.sync;
+    this.taskbarHost = boot.taskbarHost;
+    this.pendingMigration = boot.pendingMigration;
+    this.pendingFocus = boot.pendingFocus;
+    this.isDemoMode = boot.isDemoMode;
+    this.localTimeZone = boot.localTimeZone || this.localTimeZone;
+    this.applyDocumentAttributes();
+  }
+
+  dispose(): void {
+    if (this.tickTimer) {
+      clearInterval(this.tickTimer);
+      this.tickTimer = null;
+    }
+    if (this.toastTimer) clearTimeout(this.toastTimer);
+    if (this.toastCloseTimer) clearTimeout(this.toastCloseTimer);
+    for (const un of this.unlisteners) {
+      try {
+        un();
+      } catch {
+        // ignore unlisten failure on window teardown
+      }
+    }
+    this.unlisteners = [];
+  }
+
+  async refreshEvents(): Promise<void> {
+    if (!isTauriRuntime()) return;
+    const ids = this.selectedCalendarIds;
+    if (ids.length === 0) {
+      this.events = [];
+      return;
+    }
+    const { start, end } = getVisibleQueryRange(
+      this.selectedDate,
+      this.currentView,
+      this.settings.weekStartsOn,
+    );
+    try {
+      this.events = await ipc.queryEventInstances({
+        rangeStart: toUtcRfc3339(start),
+        rangeEnd: toUtcRfc3339(end),
+        calendarIds: ids,
+      });
+    } catch (err) {
+      this.errorBanner = extractErrorMessage(err, i18n.dict.errors.loadFailed);
+    }
+  }
+
+  async refreshUpNext(): Promise<void> {
+    if (!isTauriRuntime()) return;
+    const ids = this.selectedCalendarIds;
+    if (ids.length === 0) {
+      this.upNextEvents = [];
+      return;
+    }
+    const now = new Date();
+    const start = new Date(now.getTime() - 4 * 3600_000);
+    const end = addDaysLocal(new Date(now.getFullYear(), now.getMonth(), now.getDate()), 3);
+    try {
+      this.upNextEvents = await ipc.queryEventInstances({
+        rangeStart: toUtcRfc3339(start),
+        rangeEnd: toUtcRfc3339(end),
+        calendarIds: ids,
+      });
+    } catch {
+      // non-fatal
+    }
+  }
+
+  async refreshTasks(): Promise<void> {
+    if (!isTauriRuntime()) return;
+    try {
+      this.tasks = await ipc.listTasks({
+        taskListId: this.activeTaskListId || undefined,
+        includeCompleted: true,
+      });
+    } catch {
+      // non-fatal
+    }
+  }
+
+  async refreshConflicts(): Promise<void> {
+    if (!isTauriRuntime()) return;
+    try {
+      this.conflicts = await ipc.listConflicts({ includeResolved: false });
+    } catch {
+      // non-fatal
+    }
+  }
+
+  async refreshTaskbarHostStatus(): Promise<void> {
+    if (!isTauriRuntime()) return;
+    try {
+      this.taskbarHost = await ipc.getTaskbarHostStatus();
+    } catch {
+      // ignore
+    }
+  }
+
+  setDate(date: Date): void {
+    this.selectedDate = new Date(date.getFullYear(), date.getMonth(), date.getDate());
+    void this.refreshEvents();
+  }
+
+  setView(view: CalendarView): void {
+    this.currentView = view;
+    void this.refreshEvents();
+  }
+
+  jumpToday(): void {
+    this.setDate(new Date());
+  }
+
+  stepPeriod(delta: number): void {
+    const d = this.selectedDate;
+    if (this.currentView === 'day') {
+      this.setDate(addDaysLocal(d, delta));
+    } else if (this.currentView === 'week') {
+      this.setDate(addDaysLocal(d, delta * 7));
+    } else if (this.currentView === 'month') {
+      this.setDate(new Date(d.getFullYear(), d.getMonth() + delta, 1));
+    } else {
+      this.setDate(addDaysLocal(d, delta * 7));
+    }
+  }
+
+  async updateSettings(patch: Partial<AppSettings>): Promise<void> {
+    const prev = { ...this.settings };
+    this.settings = { ...this.settings, ...patch };
+    this.applyDocumentAttributes();
+    if (patch.weekStartsOn !== undefined) {
+      void this.refreshEvents();
+    }
+    if (!isTauriRuntime()) return;
+    try {
+      const saved = await ipc.updateSettings(patch);
+      this.settings = saved;
+      this.applyDocumentAttributes();
+      if (patch.taskbarWidgetEnabled !== undefined || patch.taskbarPlacement !== undefined) {
+        setTimeout(() => void this.refreshTaskbarHostStatus(), 250);
+      }
+    } catch (err) {
+      this.settings = prev;
+      this.applyDocumentAttributes();
+      this.errorBanner = extractErrorMessage(err, i18n.dict.errors.saveFailed);
+    }
+  }
+
+  async updateCalendar(input: UpdateCalendarInput): Promise<void> {
+    if (!isTauriRuntime()) return;
+    try {
+      const updated = await ipc.updateCalendar(input);
+      this.calendars = this.calendars.map((c) => (c.id === updated.id ? updated : c));
+      await Promise.all([this.refreshEvents(), this.refreshUpNext()]);
+    } catch (err) {
+      this.errorBanner = extractErrorMessage(err, i18n.dict.errors.saveFailed);
+    }
+  }
+
+  async createEvent(input: CreateEventInput): Promise<EventInstance | null> {
+    if (!isTauriRuntime()) return null;
+    try {
+      const created = await ipc.createEvent(input);
+      await Promise.all([this.refreshEvents(), this.refreshUpNext()]);
+      return created;
+    } catch (err) {
+      this.errorBanner = extractErrorMessage(err, i18n.dict.errors.saveFailed);
+      return null;
+    }
+  }
+
+  async updateEvent(input: UpdateEventInput): Promise<EventInstance | null> {
+    if (!isTauriRuntime()) return null;
+    try {
+      const updated = await ipc.updateEvent(input);
+      await Promise.all([this.refreshEvents(), this.refreshUpNext()]);
+      return updated;
+    } catch (err) {
+      this.errorBanner = extractErrorMessage(err, i18n.dict.errors.saveFailed);
+      return null;
+    }
+  }
+
+  async deleteEvent(params: {
+    eventId: string;
+    scope: EditScope;
+    instanceStart?: string;
+    sendUpdates?: SendUpdates;
+  }): Promise<boolean> {
+    if (!isTauriRuntime()) return false;
+    try {
+      await ipc.deleteEvent(params);
+      await Promise.all([this.refreshEvents(), this.refreshUpNext()]);
+      return true;
+    } catch (err) {
+      this.errorBanner = extractErrorMessage(err, i18n.dict.errors.saveFailed);
+      return false;
+    }
+  }
+
+  async rsvpEvent(params: {
+    eventId: string;
+    instanceStart?: string;
+    response: RsvpStatus;
+    scope?: EditScope;
+  }): Promise<EventInstance | null> {
+    if (!isTauriRuntime()) return null;
+    try {
+      const updated = await ipc.rsvpEvent(params);
+      await Promise.all([this.refreshEvents(), this.refreshUpNext()]);
+      return updated;
+    } catch (err) {
+      this.errorBanner = extractErrorMessage(err, i18n.dict.errors.saveFailed);
+      return null;
+    }
+  }
+
+  async createTask(input: CreateTaskInput): Promise<TaskRecord | null> {
+    if (!isTauriRuntime()) return null;
+    try {
+      const created = await ipc.createTask(input);
+      await this.refreshTasks();
+      return created;
+    } catch (err) {
+      this.errorBanner = extractErrorMessage(err, i18n.dict.errors.saveFailed);
+      return null;
+    }
+  }
+
+  async toggleTask(taskId: string, completed: boolean): Promise<void> {
+    // Optimistic update so rapid consecutive clicks are never blocked
+    this.tasks = this.tasks.map((t) =>
+      t.id === taskId
+        ? {
+            ...t,
+            status: completed ? 'completed' : 'needsAction',
+            completedAt: completed ? new Date().toISOString() : null,
+          }
+        : t,
+    );
+    if (!isTauriRuntime()) return;
+    try {
+      await ipc.toggleTask({ taskId, completed });
+      void this.refreshTasks();
+    } catch (err) {
+      this.errorBanner = extractErrorMessage(err, i18n.dict.errors.saveFailed);
+      await this.refreshTasks();
+    }
+  }
+
+  async updateTask(input: UpdateTaskInput): Promise<void> {
+    if (!isTauriRuntime()) return;
+    try {
+      await ipc.updateTask(input);
+      await this.refreshTasks();
+    } catch (err) {
+      this.errorBanner = extractErrorMessage(err, i18n.dict.errors.saveFailed);
+    }
+  }
+
+  async deleteTask(taskId: string): Promise<void> {
+    if (!isTauriRuntime()) return;
+    try {
+      await ipc.deleteTask({ taskId });
+      await this.refreshTasks();
+    } catch (err) {
+      this.errorBanner = extractErrorMessage(err, i18n.dict.errors.saveFailed);
+    }
+  }
+
+  async syncNow(): Promise<void> {
+    if (!isTauriRuntime()) return;
+    try {
+      this.sync = await ipc.syncNow();
+    } catch (err) {
+      this.errorBanner = extractErrorMessage(err, i18n.dict.errors.generic);
+    }
+  }
+
+  async restoreConflict(conflictId: string): Promise<void> {
+    if (!isTauriRuntime()) return;
+    try {
+      await ipc.restoreConflict({ conflictId });
+      await Promise.all([this.refreshConflicts(), this.refreshEvents(), this.refreshTasks()]);
+      this.showToast(i18n.dict.settings.conflictRestored);
+    } catch (err) {
+      this.errorBanner = extractErrorMessage(err, i18n.dict.errors.saveFailed);
+    }
+  }
+
+  async dismissConflict(conflictId: string): Promise<void> {
+    if (!isTauriRuntime()) return;
+    try {
+      await ipc.dismissConflict({ conflictId });
+      await this.refreshConflicts();
+    } catch (err) {
+      this.errorBanner = extractErrorMessage(err, i18n.dict.errors.saveFailed);
+    }
+  }
+
+  showToast(message: string, onUndo?: () => Promise<void>): void {
+    if (this.toastTimer) clearTimeout(this.toastTimer);
+    if (this.toastCloseTimer) clearTimeout(this.toastCloseTimer);
+    const id = ++this.toastSeq;
+    this.undoToast = {
+      id,
+      message,
+      undoLabel: onUndo ? i18n.dict.common.undo : undefined,
+      onUndo,
+      closing: false,
+    };
+    this.toastTimer = setTimeout(() => {
+      this.dismissToast();
+    }, 5500);
+  }
+
+  dismissToast(): void {
+    if (!this.undoToast) return;
+    if (this.toastTimer) {
+      clearTimeout(this.toastTimer);
+      this.toastTimer = null;
+    }
+    this.undoToast = { ...this.undoToast, closing: true };
+    const ms = this.settings.animationMode === 'off' ? 0 : 180;
+    this.toastCloseTimer = setTimeout(() => {
+      this.undoToast = null;
+    }, ms);
+  }
+
+  async triggerUndo(): Promise<void> {
+    const fn = this.undoToast?.onUndo;
+    this.dismissToast();
+    if (fn) {
+      await fn();
+    }
+  }
+
+  getVisibleWeekDates(): Date[] {
+    return getWeekDates(this.selectedDate, this.settings.weekStartsOn);
+  }
+}
+
+export const appStore = new CalendarAppStore();

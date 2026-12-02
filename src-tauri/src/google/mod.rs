@@ -1,6 +1,7 @@
-use tauri::AppHandle;
-use tokio::sync::mpsc::UnboundedReceiver;
+pub mod auth;
+pub mod calendar_api;
+pub mod migrate;
+pub mod sync_worker;
+pub mod tasks_api;
 
-use crate::state::SyncSignal;
-
-pub fn spawn_sync_worker(_app: AppHandle, mut _rx: UnboundedReceiver<SyncSignal>) {}
+pub use sync_worker::spawn_sync_worker;

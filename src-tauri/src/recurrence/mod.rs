@@ -1,69 +1,15 @@
-use std::collections::HashMap;
-use chrono::{DateTime, Utc};
-use chrono_tz::Tz;
+pub mod expander;
+pub mod meeting_url;
+pub mod reminders;
+pub mod splitter;
 
-use crate::models::{
-    AppError, CalendarRecord, EventInstance, EventRecord, MeetingProvider, ReminderMethod,
-    ReminderRule,
+pub use expander::{build_event_instance, effective_color_hex, expand_events};
+pub use meeting_url::extract_meeting_url;
+pub use reminders::{
+    resolve_effective_reminders, resolve_popup_triggers, validate_reminders, PopupTrigger,
+    MAX_REMINDERS_PER_ENTITY, MAX_REMINDER_MINUTES,
 };
-
-pub const MAX_REMINDER_MINUTES: u32 = 40_320;
-pub const MAX_REMINDERS_PER_ENTITY: usize = 5;
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PopupTrigger {
-    pub reminder_minutes: u32,
-    pub fire_at: DateTime<Utc>,
-}
-
-pub fn resolve_effective_reminders(
-    event: &EventRecord,
-    calendar: Option<&CalendarRecord>,
-) -> Vec<ReminderRule> {
-    let _ = (event, calendar);
-    Vec::new()
-}
-
-pub fn validate_reminders(rules: &[ReminderRule]) -> Result<Vec<ReminderRule>, AppError> {
-    if rules.len() > MAX_REMINDERS_PER_ENTITY {
-        return Err(AppError::validation("Max 5 reminders allowed"));
-    }
-    for r in rules {
-        if r.minutes > MAX_REMINDER_MINUTES {
-            return Err(AppError::validation("Max reminder offset is 40320 minutes (4 weeks)"));
-        }
-    }
-    Ok(rules.to_vec())
-}
-
-pub fn resolve_popup_triggers(
-    event: &EventRecord,
-    calendar: Option<&CalendarRecord>,
-    instance_start: &str,
-    local_tz: Tz,
-) -> Vec<PopupTrigger> {
-    let _ = (event, calendar, instance_start, local_tz, ReminderMethod::Popup);
-    Vec::new()
-}
-
-pub fn expand_events(
-    masters_and_singles: &[EventRecord],
-    exceptions: &[EventRecord],
-    calendars: &HashMap<String, CalendarRecord>,
-    range_start: DateTime<Utc>,
-    range_end: DateTime<Utc>,
-    local_tz: Tz,
-) -> Vec<EventInstance> {
-    let _ = (masters_and_singles, exceptions, calendars, range_start, range_end, local_tz);
-    Vec::new()
-}
-
-pub fn extract_meeting_url(
-    conference_url: Option<&str>,
-    conference_data_json: Option<&str>,
-    location: &str,
-    description: &str,
-) -> (Option<String>, Option<MeetingProvider>) {
-    let _ = (conference_url, conference_data_json, location, description);
-    (None, None)
-}
+pub use splitter::{
+    google_instance_id, plan_event_delete, plan_event_rsvp, plan_event_update,
+    truncate_rrule_until, SplitPlan,
+};
