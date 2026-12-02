@@ -22,8 +22,8 @@ use gcalender_lib::models::{
     RsvpStatus, SendUpdates, TaskListRecord, TaskRecord, TaskStatus, UpdateEventInput,
 };
 use gcalender_lib::recurrence::{
-    expand_events, extract_meeting_url, plan_event_delete, plan_event_rsvp, plan_event_update,
-    resolve_effective_reminders, resolve_popup_triggers, validate_reminders,
+    expand_events, extract_meeting_url, infer_platform_label, plan_event_delete, plan_event_rsvp,
+    plan_event_update, resolve_effective_reminders, resolve_popup_triggers, validate_reminders,
 };
 
 fn sample_calendar(id: &str, summary: &str, default_reminders: Vec<ReminderRule>, all_day: Vec<ReminderRule>) -> CalendarRecord {
@@ -453,6 +453,19 @@ fn recurrence_meeting_url_extraction_priority_and_providers() {
     );
     assert_eq!(url3.as_deref(), Some("https://teams.microsoft.com/l/meetup-join/19%3ameeting_abc"));
     assert_eq!(prov3, Some(MeetingProvider::Teams));
+
+    let (url4, prov4) = extract_meeting_url(None, None, "", "Voice chat https://discord.gg/abcXYZ");
+    assert_eq!(url4.as_deref(), Some("https://discord.gg/abcXYZ"));
+    assert_eq!(prov4, Some(MeetingProvider::Discord));
+    assert_eq!(infer_platform_label(url4.as_deref().unwrap(), prov4.unwrap()), "Join Discord");
+
+    let (url5, prov5) = extract_meeting_url(None, None, "https://meet.jit.si/KelasPagi", "");
+    assert_eq!(prov5, Some(MeetingProvider::Jitsi));
+    assert_eq!(infer_platform_label(url5.as_deref().unwrap(), prov5.unwrap()), "Join Jitsi");
+
+    let (url6, prov6) = extract_meeting_url(Some("https://bbb.kampus.id/r/123"), None, "", "");
+    assert_eq!(prov6, Some(MeetingProvider::Other));
+    assert_eq!(infer_platform_label(url6.as_deref().unwrap(), prov6.unwrap()), "Join Kampus");
 }
 
 #[test]

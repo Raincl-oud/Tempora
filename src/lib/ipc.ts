@@ -15,6 +15,7 @@ import type {
   MigrationPromptDto,
   MigrationResultDto,
   OAuthStatusDto,
+  PopoverShownPayload,
   RsvpStatus,
   SendUpdates,
   SyncConflictDto,
@@ -153,4 +154,9 @@ export const events = {
     cb: (payload: MigrationPromptDto) => void,
   ): Promise<UnlistenFn> =>
     listen<MigrationPromptDto>('gcal://migration-prompt', (e) => cb(e.payload)),
+
+  onPopoverShown: (
+    cb: (payload: PopoverShownPayload) => void,
+  ): Promise<UnlistenFn> =>
+    listen<PopoverShownPayload>('gcal://popover-shown', (e) => cb(e.payload)),
 };

@@ -4,7 +4,7 @@ pub mod reminders;
 pub mod splitter;
 
 pub use expander::{build_event_instance, effective_color_hex, expand_events};
-pub use meeting_url::extract_meeting_url;
+pub use meeting_url::{classify_provider, extract_meeting_url, infer_platform_label};
 pub use reminders::{
     resolve_effective_reminders, resolve_popup_triggers, validate_reminders, PopupTrigger,
     MAX_REMINDERS_PER_ENTITY, MAX_REMINDER_MINUTES,

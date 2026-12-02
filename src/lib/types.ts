@@ -32,7 +32,20 @@ export type TaskbarPlacement =
   | 'left_edge'
   | 'before_notification_area'
   | 'before_start_button';
-export type MeetingProvider = 'meet' | 'zoom' | 'teams' | 'webex' | 'other';
+export type MeetingProvider =
+  | 'meet'
+  | 'zoom'
+  | 'teams'
+  | 'discord'
+  | 'webex'
+  | 'jitsi'
+  | 'slack'
+  | 'whereby'
+  | 'gather'
+  | 'skype'
+  | 'goto'
+  | 'chime'
+  | 'other';
 
 export interface ReminderRule {
   method: ReminderMethod;
@@ -127,6 +140,7 @@ export interface TaskRecord {
 }
 
 export interface AppSettings {
+  headerTitle: string | null;
   language: Language;
   theme: ThemeMode;
   density: DensityMode;
@@ -197,6 +211,10 @@ export interface ToastFocusPayload {
   eventId: string;
   instanceStart: string;
   action: 'open' | 'join' | 'snooze';
+}
+
+export interface PopoverShownPayload {
+  animate: boolean;
 }
 
 export interface TaskbarHostStatus {

@@ -63,6 +63,7 @@ function markExplicitMotionChoice(): void {
 }
 
 export const DEFAULT_SETTINGS: AppSettings = {
+  headerTitle: null,
   language: 'id',
   theme: 'system',
   density: 'comfortable',

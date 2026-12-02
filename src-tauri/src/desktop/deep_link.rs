@@ -26,6 +26,10 @@ pub fn handle_uri(app: &AppHandle, raw_uri: &str) {
         ToastDeepLinkAction::Open {
             event_id,
             instance_start,
+        }
+        | ToastDeepLinkAction::OpenLocation {
+            event_id,
+            instance_start,
         } => {
             request_open_window(
                 app,

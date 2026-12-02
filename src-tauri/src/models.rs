@@ -309,8 +309,36 @@ pub enum MeetingProvider {
     Meet,
     Zoom,
     Teams,
+    Discord,
     Webex,
+    Jitsi,
+    Slack,
+    Whereby,
+    Gather,
+    Skype,
+    Goto,
+    Chime,
     Other,
+}
+
+impl MeetingProvider {
+    pub fn platform_name(self) -> &'static str {
+        match self {
+            Self::Meet => "Meet",
+            Self::Zoom => "Zoom",
+            Self::Teams => "Teams",
+            Self::Discord => "Discord",
+            Self::Webex => "Webex",
+            Self::Jitsi => "Jitsi",
+            Self::Slack => "Slack",
+            Self::Whereby => "Whereby",
+            Self::Gather => "Gather",
+            Self::Skype => "Skype",
+            Self::Goto => "GoTo",
+            Self::Chime => "Chime",
+            Self::Other => "Meeting",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -514,6 +542,8 @@ pub struct SnoozedReminderRecord {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppSettings {
+    #[serde(default)]
+    pub header_title: Option<String>,
     pub language: Language,
     pub theme: ThemeMode,
     pub density: DensityMode,
@@ -536,6 +566,7 @@ pub struct AppSettings {
 impl Default for AppSettings {
     fn default() -> Self {
         Self {
+            header_title: None,
             language: Language::Id,
             theme: ThemeMode::System,
             density: DensityMode::Comfortable,
@@ -560,6 +591,7 @@ impl Default for AppSettings {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppSettingsPatch {
+    pub header_title: Option<String>,
     pub language: Option<Language>,
     pub theme: Option<ThemeMode>,
     pub density: Option<DensityMode>,
@@ -581,6 +613,14 @@ pub struct AppSettingsPatch {
 
 impl AppSettings {
     pub fn apply_patch(&mut self, p: AppSettingsPatch) {
+        if let Some(v) = p.header_title {
+            let trimmed = v.trim();
+            self.header_title = if trimmed.is_empty() {
+                None
+            } else {
+                Some(trimmed.chars().take(32).collect())
+            };
+        }
         if let Some(v) = p.language { self.language = v; }
         if let Some(v) = p.theme { self.theme = v; }
         if let Some(v) = p.density { self.density = v; }
@@ -853,10 +893,17 @@ pub struct TaskbarRenderModel {
     pub target_instance_start: Option<String>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PopoverShownPayload {
+    pub animate: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ToastDeepLinkAction {
     Open { event_id: String, instance_start: String },
     Join { event_id: String, instance_start: String },
+    OpenLocation { event_id: String, instance_start: String },
     Snooze { event_id: String, instance_start: String, minutes: Option<u32> },
     OpenTasks,
 }
