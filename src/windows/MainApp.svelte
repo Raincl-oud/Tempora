@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onMount, tick } from 'svelte';
   import { AlertTriangle, Sparkles, X } from 'lucide-svelte';
   import { appStore } from '../lib/stores/app.svelte';
   import { i18n } from '../lib/i18n.svelte';
@@ -8,11 +8,12 @@
   import DayWeekGrid from '../components/DayWeekGrid.svelte';
   import MonthView from '../components/MonthView.svelte';
   import AgendaView from '../components/AgendaView.svelte';
+  import EventPreviewPopover from '../components/EventPreviewPopover.svelte';
+  import EventContextMenu from '../components/EventContextMenu.svelte';
   import EventDetailDrawer from '../components/EventDetailDrawer.svelte';
   import EventEditorModal from '../components/EventEditorModal.svelte';
   import CalendarReminderModal from '../components/CalendarReminderModal.svelte';
   import TasksSidebar from '../components/TasksSidebar.svelte';
-  import CommandPalette from '../components/CommandPalette.svelte';
   import SettingsDrawer from '../components/SettingsDrawer.svelte';
   import OAuthWizardModal from '../components/OAuthWizardModal.svelte';
   import MigrationModal from '../components/MigrationModal.svelte';
@@ -35,7 +36,13 @@
     appStore.settings.leftSidebarOpen && !narrowAutoCollapsed,
   );
 
-  // Active overlays
+  let topBarRef: TopBar | undefined = $state();
+
+  // Active overlays & Floating Event Preview + Context Menu
+  let previewEvent = $state<EventInstance | null>(null);
+  let previewAnchorRect = $state<DOMRect | null>(null);
+  let contextMenu = $state<{ event: EventInstance; x: number; y: number } | null>(null);
+
   let selectedEvent = $state<EventInstance | null>(null);
   let detailClosing = $state(false);
   let editorOpen = $state(false);
@@ -44,7 +51,6 @@
   let editorInitialEnd = $state<Date | null>(null);
 
   let calendarRemModal = $state<CalendarRecord | null>(null);
-  let paletteOpen = $state(false);
   let settingsOpen = $state(false);
   let oauthWizardOpen = $state(false);
 
@@ -56,13 +62,21 @@
     kind: 'move' | 'resize';
   } | null>(null);
 
-  // Keep selectedEvent fresh after background updates
+  const activeEventKey = $derived(
+    selectedEvent?.instanceKey ?? previewEvent?.instanceKey ?? null,
+  );
+
+  // Keep selectedEvent & previewEvent fresh after background updates
   $effect(() => {
-    if (!selectedEvent) return;
-    const key = selectedEvent.instanceKey;
-    const fresh = appStore.events.find((e) => e.instanceKey === key);
-    if (fresh) {
-      selectedEvent = fresh;
+    if (selectedEvent) {
+      const key = selectedEvent.instanceKey;
+      const fresh = appStore.events.find((e) => e.instanceKey === key);
+      if (fresh) selectedEvent = fresh;
+    }
+    if (previewEvent) {
+      const key = previewEvent.instanceKey;
+      const fresh = appStore.events.find((e) => e.instanceKey === key);
+      if (fresh) previewEvent = fresh;
     }
   });
 
@@ -73,9 +87,7 @@
     const parsedDate = Date.parse(focus.instanceStart);
     if (Number.isFinite(parsedDate)) {
       const target = new Date(parsedDate);
-      if (
-        target.toDateString() !== appStore.selectedDate.toDateString()
-      ) {
+      if (target.toDateString() !== appStore.selectedDate.toDateString()) {
         appStore.setDate(target);
         return;
       }
@@ -100,14 +112,39 @@
     };
     window.addEventListener('resize', onResize);
 
+    // Dismiss floating preview when clicking empty grid/sidebars (without blocking clicks on other event cards)
+    let suppressedSlotDismiss = false;
+    const onPointerDown = (e: PointerEvent) => {
+      if (!previewEvent) return;
+      const target = e.target as HTMLElement | null;
+      if (!target) return;
+      if (
+        target.closest('[data-event-preview]') ||
+        target.closest('[data-event-card]') ||
+        target.closest('[data-event-context-menu]')
+      ) {
+        return;
+      }
+      suppressedSlotDismiss = true;
+      closePreview();
+      requestAnimationFrame(() => {
+        suppressedSlotDismiss = false;
+      });
+    };
+    window.addEventListener('pointerdown', onPointerDown, true);
+
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
-        paletteOpen = !paletteOpen;
+        topBarRef?.focusSearch();
         return;
       }
 
       if (e.key === 'Escape') {
+        if (contextMenu) {
+          contextMenu = null;
+          return;
+        }
         if (pendingDeleteEvent) {
           pendingDeleteEvent = null;
           return;
@@ -128,10 +165,6 @@
           editorOpen = false;
           return;
         }
-        if (paletteOpen) {
-          paletteOpen = false;
-          return;
-        }
         if (settingsOpen) {
           settingsOpen = false;
           return;
@@ -140,6 +173,11 @@
           closeDetail();
           return;
         }
+        if (previewEvent) {
+          closePreview();
+          return;
+        }
+        topBarRef?.closeMenus();
         return;
       }
 
@@ -150,7 +188,7 @@
         target?.tagName === 'SELECT' ||
         target?.isContentEditable;
       if (inEditable || e.ctrlKey || e.metaKey || e.altKey) return;
-      if (editorOpen || paletteOpen || oauthWizardOpen || calendarRemModal) return;
+      if (editorOpen || oauthWizardOpen || calendarRemModal) return;
 
       const key = e.key.toLowerCase();
       if (key === 'c') {
@@ -188,12 +226,18 @@
 
     window.addEventListener('keydown', onKeyDown);
 
+    // Expose slot guard closure check via helper ref
+    slotDismissCheck = () => suppressedSlotDismiss;
+
     return () => {
       window.removeEventListener('resize', onResize);
+      window.removeEventListener('pointerdown', onPointerDown, true);
       window.removeEventListener('keydown', onKeyDown);
       cleanupStore?.();
     };
   });
+
+  let slotDismissCheck: () => boolean = () => false;
 
   function toggleLeftSidebar() {
     void appStore.updateSettings({
@@ -207,7 +251,30 @@
     });
   }
 
+  async function openPreview(ev: EventInstance, anchorRect?: DOMRect) {
+    contextMenu = null;
+    if (selectedEvent) {
+      selectedEvent = null;
+      detailClosing = false;
+    }
+    previewEvent = ev;
+    if (anchorRect) {
+      previewAnchorRect = anchorRect;
+    } else {
+      await tick();
+      const el = document.querySelector(`[data-event-key="${CSS.escape(ev.instanceKey)}"]`);
+      previewAnchorRect = el ? el.getBoundingClientRect() : null;
+    }
+  }
+
+  function closePreview() {
+    previewEvent = null;
+    previewAnchorRect = null;
+  }
+
   function openDetail(ev: EventInstance) {
+    closePreview();
+    contextMenu = null;
     detailClosing = false;
     selectedEvent = ev;
   }
@@ -226,6 +293,9 @@
   }
 
   function openCreateModal(start?: Date, end?: Date) {
+    if (slotDismissCheck()) return;
+    closePreview();
+    contextMenu = null;
     editorExisting = null;
     if (start && end) {
       editorInitialStart = start;
@@ -241,6 +311,8 @@
   }
 
   function openEditModal(ev: EventInstance) {
+    closePreview();
+    contextMenu = null;
     selectedEvent = null;
     editorExisting = ev;
     editorInitialStart = null;
@@ -289,6 +361,7 @@
     newEndAt: string,
     kind: 'move' | 'resize',
   ) {
+    closePreview();
     if (ev.isRecurring) {
       pendingReschedule = { ev, newStartAt, newEndAt, kind };
       return;
@@ -304,6 +377,7 @@
     });
     if (ok) {
       if (selectedEvent?.eventId === ev.eventId) selectedEvent = null;
+      if (previewEvent?.eventId === ev.eventId) closePreview();
       if (editorOpen && editorExisting?.eventId === ev.eventId) editorOpen = false;
       appStore.showToast(
         d.detail.eventDeleted,
@@ -333,6 +407,8 @@
   }
 
   function handleDeleteRequest(ev: EventInstance) {
+    closePreview();
+    contextMenu = null;
     if (ev.isRecurring) {
       pendingDeleteEvent = ev;
       return;
@@ -347,10 +423,23 @@
       response,
       scope: ev.isRecurring ? 'single' : 'all',
     });
-    if (updated && selectedEvent?.instanceKey === ev.instanceKey) {
-      selectedEvent = updated;
+    if (updated) {
+      if (selectedEvent?.instanceKey === ev.instanceKey) {
+        selectedEvent = updated;
+      }
+      if (previewEvent?.instanceKey === ev.instanceKey) {
+        previewEvent = updated;
+      }
     }
   }
+
+  const viewSlideClass = $derived(
+    appStore.navDirection === 1
+      ? 'gm3-date-slide-next'
+      : appStore.navDirection === -1
+        ? 'gm3-date-slide-prev'
+        : 'gm3-view-stage',
+  );
 </script>
 
 <div
@@ -358,8 +447,13 @@
   style="background-color: var(--bg-canvas); color: var(--text-primary);"
 >
   <TopBar
-    onOpenPalette={() => (paletteOpen = true)}
-    onOpenSettings={() => (settingsOpen = !settingsOpen)}
+    bind:this={topBarRef}
+    onSelectEvent={(ev) => void openPreview(ev)}
+    onCreateEvent={() => openCreateModal()}
+    onOpenSettings={() => {
+      closePreview();
+      settingsOpen = !settingsOpen;
+    }}
     onToggleLeftSidebar={toggleLeftSidebar}
     onToggleTasks={toggleTasksSidebar}
   />
@@ -423,48 +517,69 @@
 
   <!-- Workspace Body -->
   <div class="flex min-h-0 flex-1 overflow-hidden">
-    {#if showLeftSidebar}
-      <LeftSidebar
-        onCreateEvent={() => openCreateModal()}
-        onSelectEvent={openDetail}
-        onOpenCalendarReminders={(cal) => (calendarRemModal = cal)}
-      />
-    {/if}
+    <div
+      class="gm3-left-sidebar-wrap"
+      data-open={showLeftSidebar ? 'true' : 'false'}
+      inert={!showLeftSidebar}
+    >
+      <div class="gm3-left-sidebar-inner">
+        <LeftSidebar
+          selectedEventKey={activeEventKey}
+          onCreateEvent={() => openCreateModal()}
+          onSelectEvent={(ev, rect) => void openPreview(ev, rect)}
+          onContextEvent={(ev, x, y) => (contextMenu = { event: ev, x, y })}
+          onOpenCalendarReminders={(cal) => (calendarRemModal = cal)}
+        />
+      </div>
+    </div>
 
     <main class="min-w-0 flex-1 overflow-hidden">
-      {#if appStore.currentView === 'day'}
-        <DayWeekGrid
-          daysCount={1}
-          onSelectEvent={openDetail}
-          onSlotCreate={(s, e) => openCreateModal(s, e)}
-          onRescheduleEvent={handleRescheduleRequest}
-        />
-      {:else if appStore.currentView === 'week'}
-        <DayWeekGrid
-          daysCount={7}
-          onSelectEvent={openDetail}
-          onSlotCreate={(s, e) => openCreateModal(s, e)}
-          onRescheduleEvent={handleRescheduleRequest}
-        />
-      {:else if appStore.currentView === 'month'}
-        <MonthView
-          onSelectEvent={openDetail}
-          onDayCreate={(day) => {
-            const s = new Date(day.getFullYear(), day.getMonth(), day.getDate(), 9, 0, 0, 0);
-            const e = new Date(s.getTime() + 3600_000);
-            openCreateModal(s, e);
-          }}
-          onJumpToDay={(day) => {
-            appStore.setDate(day);
-            appStore.setView('day');
-          }}
-        />
-      {:else}
-        <AgendaView
-          onSelectEvent={openDetail}
-          onCreateEvent={() => openCreateModal()}
-        />
-      {/if}
+      {#key `${appStore.currentView}-${appStore.navTransitionKey}`}
+        <div class="h-full {viewSlideClass}">
+          {#if appStore.currentView === 'day'}
+            <DayWeekGrid
+              daysCount={1}
+              selectedEventKey={activeEventKey}
+              onSelectEvent={(ev, rect) => void openPreview(ev, rect)}
+              onContextEvent={(ev, x, y) => (contextMenu = { event: ev, x, y })}
+              onSlotCreate={(s, e) => openCreateModal(s, e)}
+              onRescheduleEvent={handleRescheduleRequest}
+            />
+          {:else if appStore.currentView === 'week'}
+            <DayWeekGrid
+              daysCount={7}
+              selectedEventKey={activeEventKey}
+              onSelectEvent={(ev, rect) => void openPreview(ev, rect)}
+              onContextEvent={(ev, x, y) => (contextMenu = { event: ev, x, y })}
+              onSlotCreate={(s, e) => openCreateModal(s, e)}
+              onRescheduleEvent={handleRescheduleRequest}
+            />
+          {:else if appStore.currentView === 'month'}
+            <MonthView
+              selectedEventKey={activeEventKey}
+              onSelectEvent={(ev, rect) => void openPreview(ev, rect)}
+              onContextEvent={(ev, x, y) => (contextMenu = { event: ev, x, y })}
+              onDayCreate={(day) => {
+                if (slotDismissCheck()) return;
+                const s = new Date(day.getFullYear(), day.getMonth(), day.getDate(), 9, 0, 0, 0);
+                const e = new Date(s.getTime() + 3600_000);
+                openCreateModal(s, e);
+              }}
+              onJumpToDay={(day) => {
+                appStore.setDate(day);
+                appStore.setView('day');
+              }}
+            />
+          {:else}
+            <AgendaView
+              selectedEventKey={activeEventKey}
+              onSelectEvent={(ev, rect) => void openPreview(ev, rect)}
+              onContextEvent={(ev, x, y) => (contextMenu = { event: ev, x, y })}
+              onCreateEvent={() => openCreateModal()}
+            />
+          {/if}
+        </div>
+      {/key}
     </main>
 
     {#if appStore.settings.rightSidebarOpen}
@@ -473,6 +588,43 @@
       />
     {/if}
   </div>
+
+  <!-- Floating Event Preview (#7) -->
+  {#if previewEvent}
+    <EventPreviewPopover
+      event={previewEvent}
+      anchorRect={previewAnchorRect}
+      onClose={closePreview}
+      onExpand={openDetail}
+      onEdit={openEditModal}
+      onDelete={handleDeleteRequest}
+      onRsvp={handleRsvp}
+    />
+  {/if}
+
+  <!-- Right-Click Event Context Menu (#9) -->
+  {#if contextMenu}
+    <EventContextMenu
+      event={contextMenu.event}
+      x={contextMenu.x}
+      y={contextMenu.y}
+      onClose={() => (contextMenu = null)}
+      onEdit={openEditModal}
+      onDelete={handleDeleteRequest}
+    />
+  {/if}
+
+  <!-- Click-outside catcher closes Detail / Settings Sidebar first (#8) -->
+  {#if selectedEvent || settingsOpen}
+    <div
+      class="fixed inset-0 z-[35] bg-transparent"
+      aria-hidden="true"
+      onclick={() => {
+        if (settingsOpen) settingsOpen = false;
+        if (selectedEvent) closeDetail();
+      }}
+    ></div>
+  {/if}
 
   <!-- Overlays -->
   {#if selectedEvent}
@@ -504,15 +656,6 @@
     <CalendarReminderModal
       calendar={calendarRemModal}
       onClose={() => (calendarRemModal = null)}
-    />
-  {/if}
-
-  {#if paletteOpen}
-    <CommandPalette
-      onClose={() => (paletteOpen = false)}
-      onSelectEvent={openDetail}
-      onCreateEvent={() => openCreateModal()}
-      onOpenSettings={() => (settingsOpen = true)}
     />
   {/if}
 

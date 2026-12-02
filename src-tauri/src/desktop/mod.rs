@@ -41,6 +41,7 @@ pub fn init_desktop(
         settings.theme,
         settings.language,
         settings.taskbar_placement,
+        settings.animation_mode,
         settings.quick_add_shortcut.clone(),
         settings.taskbar_widget_enabled,
         theme::read_windows_theme(),
@@ -51,6 +52,7 @@ pub fn init_desktop(
     autostart::sync_autostart(app, settings.autostart);
     shortcuts::sync_global_shortcut(app, &settings.quick_add_shortcut);
     scheduler::spawn_desktop_loop(app.clone(), rx, shared);
+    windows::schedule_prewarm_popover(app);
 
     let args: Vec<String> = std::env::args().collect();
     deep_link::handle_args(app, &args);

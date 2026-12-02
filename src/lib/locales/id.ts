@@ -83,6 +83,8 @@ export const idLocale = {
     densityLabel: 'Kepadatan tampilan',
     tasksToggle: 'Google Tasks',
     settings: 'Pengaturan',
+    editHeaderTitle: 'Klik untuk ubah nama kalender',
+    viewMenuLabel: 'Ubah tampilan kalender',
   },
   sidebar: {
     createButton: 'Buat',
@@ -119,6 +121,7 @@ export const idLocale = {
     eventMoved: 'Acara dipindahkan',
     eventResized: 'Durasi acara diperbarui',
     eventDeleted: 'Acara dihapus',
+    viewFullDetails: 'Lihat detail lengkap',
   },
   editor: {
     createTitle: 'Buat Acara',
@@ -266,6 +269,8 @@ export const idLocale = {
     setupGoogle: 'Hubungkan Google',
     disconnectGoogle: 'Putuskan Akun',
     appearanceSection: 'Tampilan & Bahasa',
+    headerName: 'Nama Header Aplikasi',
+    headerNamePlaceholder: 'GCalender',
     language: 'Bahasa Antarmuka',
     languageId: 'Bahasa Indonesia',
     languageEn: 'English',

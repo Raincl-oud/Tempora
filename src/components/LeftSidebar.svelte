@@ -7,6 +7,7 @@
     formatTimeStr,
     getMonthGridDates,
     i18n,
+    inferPlatformLabel,
     isSameLocalDay,
   } from '../lib/i18n.svelte';
   import { ipc } from '../lib/ipc';
@@ -14,12 +15,20 @@
   import type { CalendarRecord, EventInstance } from '../lib/types';
 
   interface Props {
+    selectedEventKey?: string | null;
     onCreateEvent: () => void;
-    onSelectEvent: (ev: EventInstance) => void;
+    onSelectEvent: (ev: EventInstance, anchorRect?: DOMRect) => void;
+    onContextEvent?: (ev: EventInstance, x: number, y: number) => void;
     onOpenCalendarReminders: (cal: CalendarRecord) => void;
   }
 
-  let { onCreateEvent, onSelectEvent, onOpenCalendarReminders }: Props = $props();
+  let {
+    selectedEventKey = null,
+    onCreateEvent,
+    onSelectEvent,
+    onContextEvent,
+    onOpenCalendarReminders,
+  }: Props = $props();
 
   const d = $derived(i18n.dict);
 
@@ -186,17 +195,29 @@
       {@const pal = resolveEventPalette(ev.colorId, ev.effectiveColorHex, appStore.isDark)}
       {@const startMs = Date.parse(ev.startAt)}
       {@const endMs = Date.parse(ev.endAt)}
+      {@const isActive = selectedEventKey === ev.instanceKey}
       <div
+        data-event-card
+        data-event-key={ev.instanceKey}
         role="button"
         tabindex="0"
-        onclick={() => onSelectEvent(ev)}
+        onclick={(e) =>
+          onSelectEvent(ev, (e.currentTarget as HTMLElement).getBoundingClientRect())}
+        oncontextmenu={(e) => {
+          if (!onContextEvent) return;
+          e.preventDefault();
+          e.stopPropagation();
+          onContextEvent(ev, e.clientX, e.clientY);
+        }}
         onkeydown={(e) => {
           if (e.key === 'Enter' || e.key === ' ') {
             e.preventDefault();
-            onSelectEvent(ev);
+            onSelectEvent(ev, (e.currentTarget as HTMLElement).getBoundingClientRect());
           }
         }}
-        class="gm3-pressable cursor-pointer rounded-xl border p-3 text-left"
+        class="gm3-pressable cursor-pointer rounded-xl border p-3 text-left {isActive
+          ? 'gm3-event-active'
+          : ''}"
         style="background-color: var(--bg-elevated); border-color: var(--border-subtle);"
       >
         <div class="mb-1.5 flex items-center justify-between gap-2">
@@ -229,7 +250,7 @@
             style="background-color: var(--accent); color: var(--on-accent);"
           >
             <Video size={13} />
-            <span>{d.sidebar.joinMeeting}</span>
+            <span>{inferPlatformLabel(ev.meetingUrl, ev.meetingProvider)}</span>
           </button>
         {/if}
       </div>

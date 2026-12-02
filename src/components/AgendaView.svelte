@@ -6,6 +6,7 @@
     addDaysLocal,
     formatTimeStr,
     i18n,
+    inferPlatformLabel,
     isSameLocalDay,
     toLocalYmd,
   } from '../lib/i18n.svelte';
@@ -13,11 +14,18 @@
   import type { EventInstance } from '../lib/types';
 
   interface Props {
-    onSelectEvent: (ev: EventInstance) => void;
+    selectedEventKey?: string | null;
+    onSelectEvent: (ev: EventInstance, anchorRect?: DOMRect) => void;
+    onContextEvent: (ev: EventInstance, x: number, y: number) => void;
     onCreateEvent: () => void;
   }
 
-  let { onSelectEvent, onCreateEvent }: Props = $props();
+  let {
+    selectedEventKey = null,
+    onSelectEvent,
+    onContextEvent,
+    onCreateEvent,
+  }: Props = $props();
 
   const d = $derived(i18n.dict);
   const today = $derived(new Date(appStore.nowMs));
@@ -57,7 +65,7 @@
   });
 </script>
 
-<div class="gm3-view-stage h-full overflow-y-auto px-4 py-4 sm:px-6">
+<div class="h-full overflow-y-auto px-4 py-4 sm:px-6">
   {#if groupedDays.length === 0}
     <div
       class="mx-auto mt-16 flex max-w-md flex-col items-center rounded-2xl border p-8 text-center"
@@ -112,17 +120,28 @@
             {#each grp.events as ev (ev.instanceKey)}
               {@const pal = resolveEventPalette(ev.colorId, ev.effectiveColorHex, appStore.isDark)}
               {@const isDeclined = ev.selfRsvp === 'declined'}
+              {@const isActive = selectedEventKey === ev.instanceKey}
               <div
+                data-event-card
+                data-event-key={ev.instanceKey}
                 role="button"
                 tabindex="0"
-                onclick={() => onSelectEvent(ev)}
+                onclick={(e) =>
+                  onSelectEvent(ev, (e.currentTarget as HTMLElement).getBoundingClientRect())}
+                oncontextmenu={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  onContextEvent(ev, e.clientX, e.clientY);
+                }}
                 onkeydown={(e) => {
                   if (e.key === 'Enter' || e.key === ' ') {
                     e.preventDefault();
-                    onSelectEvent(ev);
+                    onSelectEvent(ev, (e.currentTarget as HTMLElement).getBoundingClientRect());
                   }
                 }}
-                class="gm3-hover-surface gm3-pressable flex cursor-pointer items-center justify-between gap-3 rounded-xl px-3 py-2"
+                class="gm3-hover-surface gm3-pressable flex cursor-pointer items-center justify-between gap-3 rounded-xl px-3 py-2 {isActive
+                  ? 'gm3-event-active'
+                  : ''}"
               >
                 <div class="flex min-w-0 items-center gap-3">
                   <span
@@ -176,7 +195,7 @@
                       style="background-color: var(--accent-container); color: var(--on-accent-container);"
                     >
                       <Video size={12} />
-                      <span>{d.sidebar.joinMeeting}</span>
+                      <span>{inferPlatformLabel(ev.meetingUrl, ev.meetingProvider)}</span>
                     </button>
                   {/if}
                 </div>

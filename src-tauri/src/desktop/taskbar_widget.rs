@@ -5,7 +5,7 @@ use std::sync::RwLock;
 use tokio::sync::Notify;
 
 use crate::desktop::theme::WindowsThemeState;
-use crate::models::{Language, TaskbarPlacement, TaskbarRenderModel, ThemeMode};
+use crate::models::{AnimationMode, Language, TaskbarPlacement, TaskbarRenderModel, ThemeMode};
 
 impl Default for TaskbarRenderModel {
     fn default() -> Self {
@@ -27,6 +27,7 @@ pub struct WidgetSharedState {
     pub theme_mode: RwLock<ThemeMode>,
     pub lang: RwLock<Language>,
     pub placement: RwLock<TaskbarPlacement>,
+    pub animation_mode: RwLock<AnimationMode>,
     pub quick_add_shortcut: RwLock<String>,
     pub os_theme: RwLock<WindowsThemeState>,
     pub enabled: AtomicBool,
@@ -39,6 +40,7 @@ impl WidgetSharedState {
         theme_mode: ThemeMode,
         lang: Language,
         placement: TaskbarPlacement,
+        animation_mode: AnimationMode,
         quick_add_shortcut: String,
         enabled: bool,
         os_theme: WindowsThemeState,
@@ -49,6 +51,7 @@ impl WidgetSharedState {
             theme_mode: RwLock::new(theme_mode),
             lang: RwLock::new(lang),
             placement: RwLock::new(placement),
+            animation_mode: RwLock::new(animation_mode),
             quick_add_shortcut: RwLock::new(quick_add_shortcut),
             os_theme: RwLock::new(os_theme),
             enabled: AtomicBool::new(enabled),
@@ -292,12 +295,17 @@ mod win_impl {
                 .placement
                 .read()
                 .unwrap_or_else(|e| e.into_inner());
+            let anim_mode = *self
+                .shared
+                .animation_mode
+                .read()
+                .unwrap_or_else(|e| e.into_inner());
             let opts = TaskbarContentHostOptions {
                 preferred_width: Some(250.0),
                 preferred_height: Some(44.0),
                 placement: Some(map_placement(placement)),
                 allow_fixed_slot_resize: Some(true),
-                animate_layout_changes: Some(true),
+                animate_layout_changes: Some(anim_mode != crate::models::AnimationMode::Off),
                 ..Default::default()
             };
 

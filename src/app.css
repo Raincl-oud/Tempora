@@ -169,6 +169,16 @@
   --dur-check: 0ms;
 }
 
+:root[data-motion="off"],
+:root[data-motion="off"] *,
+:root[data-motion="off"] *::before,
+:root[data-motion="off"] *::after {
+  transition-duration: 0ms !important;
+  animation-duration: 0ms !important;
+  transition-delay: 0ms !important;
+  animation-delay: 0ms !important;
+}
+
 @media (prefers-reduced-motion: reduce) {
   :root:not([data-motion-explicit="true"]):not([data-motion="off"]) {
     --dur-press: 0ms;
@@ -394,12 +404,135 @@ select {
   }
 }
 
+/* Left Sidebar Slide / Collapse */
+.gm3-left-sidebar-wrap {
+  width: 256px;
+  overflow: hidden;
+  flex-shrink: 0;
+  opacity: 1;
+  transition:
+    width var(--dur-drawer) var(--ease-drawer),
+    opacity var(--dur-drawer) var(--ease-out);
+}
+
+.gm3-left-sidebar-wrap[data-open="false"] {
+  width: 0;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.gm3-left-sidebar-inner {
+  width: 256px;
+  height: 100%;
+  transform: translateX(0);
+  transition: transform var(--dur-drawer) var(--ease-drawer);
+}
+
+.gm3-left-sidebar-wrap[data-open="false"] .gm3-left-sidebar-inner {
+  transform: translateX(-20px);
+}
+
+:root[data-motion="minimal"] .gm3-left-sidebar-wrap[data-open="false"] .gm3-left-sidebar-inner {
+  transform: translateX(0);
+}
+
+/* Date Navigation Slide Transition */
+@keyframes gm3-slide-next {
+  from {
+    opacity: 0.65;
+    transform: translateX(22px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes gm3-slide-prev {
+  from {
+    opacity: 0.65;
+    transform: translateX(-22px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes gm3-fade-soft {
+  from {
+    opacity: 0.72;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.gm3-date-slide-next {
+  animation: gm3-slide-next var(--dur-view) var(--ease-out) both;
+}
+
+.gm3-date-slide-prev {
+  animation: gm3-slide-prev var(--dur-view) var(--ease-out) both;
+}
+
+:root[data-motion="minimal"] .gm3-date-slide-next,
+:root[data-motion="minimal"] .gm3-date-slide-prev {
+  animation: gm3-fade-soft var(--dur-view) var(--ease-out) both;
+}
+
+/* Active Event Highlight & Floating Preview / Context Menu */
+.gm3-event-active {
+  box-shadow: 0 0 0 2px var(--accent), var(--shadow-md) !important;
+  z-index: 25 !important;
+}
+
+.gm3-floating-preview {
+  transform-origin: top left;
+  transition:
+    transform var(--dur-popover) var(--ease-out),
+    opacity var(--dur-popover) var(--ease-out);
+  @starting-style {
+    opacity: 0;
+  }
+}
+
+.gm3-preview-swap {
+  animation: gm3-fade-soft 120ms var(--ease-out) both;
+}
+
+.gm3-context-menu {
+  transform-origin: top left;
+  opacity: 1;
+  transform: scale(1);
+  transition:
+    transform var(--dur-popover) var(--ease-out),
+    opacity var(--dur-popover) var(--ease-out);
+  @starting-style {
+    opacity: 0;
+    transform: scale(0.96);
+  }
+}
+
+:root[data-motion="minimal"] .gm3-context-menu {
+  @starting-style {
+    opacity: 0;
+    transform: scale(1);
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   :root:not([data-motion-explicit="true"]) .gm3-drawer-right,
   :root:not([data-motion-explicit="true"]) .gm3-modal-surface,
   :root:not([data-motion-explicit="true"]) .gm3-popover-surface,
-  :root:not([data-motion-explicit="true"]) .gm3-toast-surface {
+  :root:not([data-motion-explicit="true"]) .gm3-toast-surface,
+  :root:not([data-motion-explicit="true"]) .gm3-left-sidebar-inner,
+  :root:not([data-motion-explicit="true"]) .gm3-context-menu {
     transform: none !important;
+  }
+  :root:not([data-motion-explicit="true"]) .gm3-date-slide-next,
+  :root:not([data-motion-explicit="true"]) .gm3-date-slide-prev {
+    animation: gm3-fade-soft var(--dur-view) var(--ease-out) both;
   }
   :root:not([data-motion-explicit="true"]) .gm3-sync-spin {
     animation: none !important;

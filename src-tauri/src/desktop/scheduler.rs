@@ -1,8 +1,8 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration as StdDuration, Instant};
 
-use chrono::{DateTime, Duration, NaiveTime, Timelike, Utc};
+use chrono::{DateTime, Duration, LocalResult, NaiveTime, TimeZone, Timelike, Utc};
 use chrono_tz::Tz;
 use tauri::{AppHandle, Manager};
 use tokio::sync::mpsc::UnboundedReceiver;
@@ -19,11 +19,11 @@ use crate::desktop::toast_xml::{
     build_event_toast_xml, build_event_toast_xml_for_record, build_tasks_digest_toast_xml,
 };
 use crate::desktop::tray::{rebuild_tray_menu, update_tray_tooltip};
-use crate::desktop::windows::request_open_window;
+use crate::desktop::windows::{request_open_window, update_popover_theme_bg};
 use crate::i18n::strings_for;
 use crate::models::{
-    AppError, AppSettings, CalendarRecord, EventInstance, EventStatus, Language, RsvpStatus,
-    TimeFormat,
+    AnimationMode, AppError, AppSettings, CalendarRecord, EventInstance, EventRecord, EventStatus,
+    Language, MeetingProvider, RsvpStatus, TimeFormat,
 };
 use crate::recurrence::{expand_events, resolve_popup_triggers};
 use crate::state::{AppState, DesktopSignal, SyncSignal};
@@ -32,6 +32,123 @@ const TICK_INTERVAL_SECS: u64 = 15;
 const OS_WAKE_DRIFT_SECS: i64 = 45;
 const NORMAL_FIRE_LOOKBACK_SECS: i64 = 90;
 const OS_WAKE_CATCHUP_HOURS: i64 = 2;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DueReminderCandidate {
+    pub event_id: String,
+    pub instance_start: String,
+    pub summary: String,
+    pub subtitle: String,
+    pub meeting_url: Option<String>,
+    pub meeting_provider: Option<MeetingProvider>,
+    pub location: String,
+    pub fire_at: DateTime<Utc>,
+    pub reminder_minutes: u32,
+    pub all_offsets_to_mark_fired: Vec<u32>,
+}
+
+fn local_midnight_today_utc(now: DateTime<Utc>, local_tz: Tz) -> DateTime<Utc> {
+    let today_naive = now.with_timezone(&local_tz).date_naive();
+    let midnight = today_naive
+        .and_hms_opt(0, 0, 0)
+        .expect("valid midnight 00:00:00");
+    match local_tz.from_local_datetime(&midnight) {
+        LocalResult::Single(dt) => dt.with_timezone(&Utc),
+        LocalResult::Ambiguous(early, _) => early.with_timezone(&Utc),
+        LocalResult::None => midnight.and_utc(),
+    }
+}
+
+/// Pure reminder selection seam covering normal background ticks and startup/OS-wake catch-up.
+///
+/// On catch-up (`is_catchup == true`), any unfired reminder today (`fire_at >= today_local_start_utc`)
+/// inside `[catchup_start, now + 10s]` is collected even if the event already ended earlier today,
+/// while deduplicating multiple missed offsets per `(event_id, instance_start)` into 1 toast
+/// (the latest trigger) and returning all missed offsets so they are marked fired together.
+pub fn select_due_reminders<F>(
+    now: DateTime<Utc>,
+    local_tz: Tz,
+    is_catchup: bool,
+    instances: &[EventInstance],
+    event_records: &HashMap<String, EventRecord>,
+    calendars: &HashMap<String, CalendarRecord>,
+    settings: &AppSettings,
+    mut is_fired: F,
+) -> Vec<DueReminderCandidate>
+where
+    F: FnMut(&str, &str, u32) -> bool,
+{
+    let today_local_start_utc = local_midnight_today_utc(now, local_tz);
+    let catchup_start = today_local_start_utc.min(now - Duration::hours(OS_WAKE_CATCHUP_HOURS));
+    let window_start = if is_catchup {
+        catchup_start
+    } else {
+        now - Duration::seconds(NORMAL_FIRE_LOOKBACK_SECS)
+    };
+    let window_end = now + Duration::seconds(10);
+
+    let mut seen_instances: HashSet<(String, String)> = HashSet::new();
+    let mut due = Vec::new();
+
+    for inst in instances {
+        if inst.status == EventStatus::Cancelled || inst.self_rsvp == RsvpStatus::Declined {
+            continue;
+        }
+        if !is_catchup && !instance_has_not_ended(inst, now, local_tz) {
+            continue;
+        }
+        if !seen_instances.insert((inst.event_id.clone(), inst.start_at.clone())) {
+            continue;
+        }
+
+        let Some(ev_record) = event_records.get(&inst.event_id) else {
+            continue;
+        };
+        let cal = calendars.get(&inst.calendar_id);
+        let triggers = resolve_popup_triggers(ev_record, cal, &inst.start_at, local_tz);
+
+        let due_triggers: Vec<_> = triggers
+            .into_iter()
+            .filter(|trig| {
+                let in_window = trig.fire_at >= window_start && trig.fire_at <= window_end;
+                let catchup_day_ok = !is_catchup || trig.fire_at >= today_local_start_utc;
+                in_window
+                    && catchup_day_ok
+                    && !is_fired(&inst.event_id, &inst.start_at, trig.reminder_minutes)
+            })
+            .collect();
+
+        let Some(latest) = due_triggers.last() else {
+            continue;
+        };
+
+        let title = if inst.summary.trim().is_empty() {
+            match settings.language {
+                Language::Id => "(Tanpa judul)".to_string(),
+                Language::En => "(Untitled)".to_string(),
+            }
+        } else {
+            inst.summary.trim().to_string()
+        };
+        let subtitle = format_event_subtitle(inst, latest.reminder_minutes, local_tz, settings);
+        let all_offsets_to_mark_fired = due_triggers.iter().map(|t| t.reminder_minutes).collect();
+
+        due.push(DueReminderCandidate {
+            event_id: inst.event_id.clone(),
+            instance_start: inst.start_at.clone(),
+            summary: title,
+            subtitle,
+            meeting_url: inst.meeting_url.clone(),
+            meeting_provider: inst.meeting_provider,
+            location: inst.location.clone(),
+            fire_at: latest.fire_at,
+            reminder_minutes: latest.reminder_minutes,
+            all_offsets_to_mark_fired,
+        });
+    }
+
+    due
+}
 
 pub fn spawn_desktop_loop(
     app: AppHandle,
@@ -43,14 +160,18 @@ pub fn spawn_desktop_loop(
         let mut last_instant = Instant::now();
         let mut last_lang = *shared.lang.read().unwrap_or_else(|e| e.into_inner());
         let mut last_placement = *shared.placement.read().unwrap_or_else(|e| e.into_inner());
-        let mut last_shortcut = app
-            .try_state::<AppState>()
-            .and_then(|s| s.db.get_settings().ok())
-            .map(|cfg| cfg.quick_add_shortcut)
-            .unwrap_or_else(|| "Ctrl+Alt+N".to_string());
+        let mut last_animation_mode = *shared
+            .animation_mode
+            .read()
+            .unwrap_or_else(|e| e.into_inner());
+        let mut last_shortcut = shared
+            .quick_add_shortcut
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
 
-        // Initial evaluation right after startup
-        let _ = run_tick(&app, &shared, Duration::seconds(NORMAL_FIRE_LOOKBACK_SECS));
+        // Initial startup tick runs in catch-up mode so earlier reminders today fire once.
+        let _ = run_tick(&app, &shared, true);
 
         loop {
             let sleep = tokio::time::sleep(StdDuration::from_secs(TICK_INTERVAL_SECS));
@@ -69,6 +190,7 @@ pub fn spawn_desktop_loop(
                         sig,
                         &mut last_lang,
                         &mut last_placement,
+                        &mut last_animation_mode,
                         &mut last_shortcut,
                     );
                     while let Ok(next_sig) = rx.try_recv() {
@@ -78,6 +200,7 @@ pub fn spawn_desktop_loop(
                             next_sig,
                             &mut last_lang,
                             &mut last_placement,
+                            &mut last_animation_mode,
                             &mut last_shortcut,
                         );
                     }
@@ -91,18 +214,16 @@ pub fn spawn_desktop_loop(
             last_utc = now_utc;
             last_instant = Instant::now();
 
-            let lookback = if drift > OS_WAKE_DRIFT_SECS {
+            let is_os_wake = drift > OS_WAKE_DRIFT_SECS;
+            if is_os_wake {
                 if let Some(state) = app.try_state::<AppState>() {
                     let _ = state.sync_tx.send(SyncSignal::PullNow {
                         reason: "os_wake".to_string(),
                     });
                 }
-                Duration::hours(OS_WAKE_CATCHUP_HOURS)
-            } else {
-                Duration::seconds(NORMAL_FIRE_LOOKBACK_SECS)
-            };
+            }
 
-            let _ = run_tick(&app, &shared, lookback);
+            let _ = run_tick(&app, &shared, is_os_wake);
         }
     });
 }
@@ -113,6 +234,7 @@ fn handle_desktop_signal(
     sig: DesktopSignal,
     last_lang: &mut Language,
     last_placement: &mut crate::models::TaskbarPlacement,
+    last_animation_mode: &mut AnimationMode,
     last_shortcut: &mut String,
 ) {
     match sig {
@@ -129,12 +251,17 @@ fn handle_desktop_signal(
             if let Ok(mut g) = shared.placement.write() {
                 *g = settings.taskbar_placement;
             }
+            if let Ok(mut g) = shared.animation_mode.write() {
+                *g = settings.animation_mode;
+            }
             if let Ok(mut g) = shared.quick_add_shortcut.write() {
                 *g = settings.quick_add_shortcut.clone();
             }
 
             let lang_changed = *last_lang != settings.language;
             let shortcut_changed = *last_shortcut != settings.quick_add_shortcut;
+            let anim_off_changed =
+                (*last_animation_mode == AnimationMode::Off) != (settings.animation_mode == AnimationMode::Off);
             if lang_changed {
                 *last_lang = settings.language;
             }
@@ -142,14 +269,17 @@ fn handle_desktop_signal(
                 *last_shortcut = settings.quick_add_shortcut.clone();
                 sync_global_shortcut(app, &settings.quick_add_shortcut);
             }
+            *last_animation_mode = settings.animation_mode;
+
             if lang_changed || shortcut_changed {
                 rebuild_tray_menu(app, settings.language, &settings.quick_add_shortcut);
             }
-            if *last_placement != settings.taskbar_placement {
+            if *last_placement != settings.taskbar_placement || anim_off_changed {
                 *last_placement = settings.taskbar_placement;
                 recreate_taskbar_if_docked(app);
             }
             sync_autostart(app, settings.autostart);
+            update_popover_theme_bg(app);
             notify_widget_redraw(shared);
         }
         DesktopSignal::OpenWindow { kind, focus } => {
@@ -188,6 +318,8 @@ pub fn send_test_toast(app: &AppHandle, lang: Language) -> Result<(), AppError> 
     let mut title = default_title.to_string();
     let mut subtitle = default_subtitle.to_string();
     let mut meeting_url: Option<String> = None;
+    let mut meeting_provider: Option<MeetingProvider> = None;
+    let mut location = String::new();
 
     if let Some(state) = app.try_state::<AppState>() {
         let local_tz: Tz = state.local_tz.parse().unwrap_or(chrono_tz::UTC);
@@ -233,16 +365,20 @@ pub fn send_test_toast(app: &AppHandle, lang: Language) -> Result<(), AppError> 
                     }
                     subtitle = format_event_subtitle(chosen, 10, local_tz, &settings);
                     meeting_url = chosen.meeting_url.clone();
+                    meeting_provider = chosen.meeting_provider;
+                    location = chosen.location.clone();
                 } else if let Ok(Some(demo)) = state.db.get_event("demo_evt_meet_sync") {
                     target_id = demo.id;
                     target_start = demo.start_at;
-                    meeting_url = crate::recurrence::extract_meeting_url(
+                    let (url, prov) = crate::recurrence::extract_meeting_url(
                         demo.conference_url.as_deref(),
                         demo.conference_data_json.as_deref(),
                         &demo.location,
                         &demo.description,
-                    )
-                    .0;
+                    );
+                    meeting_url = url;
+                    meeting_provider = prov;
+                    location = demo.location;
                 }
             }
         }
@@ -254,6 +390,8 @@ pub fn send_test_toast(app: &AppHandle, lang: Language) -> Result<(), AppError> 
         &title,
         &subtitle,
         meeting_url.as_deref(),
+        meeting_provider,
+        &location,
         settings.snooze_minutes,
         lang,
     );
@@ -329,7 +467,7 @@ fn instance_has_not_ended(inst: &EventInstance, now: DateTime<Utc>, local_tz: Tz
 fn run_tick(
     app: &AppHandle,
     shared: &Arc<WidgetSharedState>,
-    lookback: Duration,
+    is_catchup: bool,
 ) -> Result<(), AppError> {
     let Some(state) = app.try_state::<AppState>() else {
         return Ok(());
@@ -373,63 +511,48 @@ fn run_tick(
     update_tray_tooltip(app, &model.tooltip);
     update_widget_model(shared, model);
 
-    // 2. Evaluate Event Popup Reminders
-    let window_start = now - lookback;
-    let window_end = now + Duration::seconds(10);
+    // 2. Evaluate Event Popup Reminders (normal or startup/OS-wake catch-up with anti-spam)
     let now_iso = now.format("%Y-%m-%dT%H:%M:%SZ").to_string();
-
     let mut event_cache = HashMap::new();
     for ev in masters.into_iter().chain(exceptions.into_iter()) {
         event_cache.insert(ev.id.clone(), ev);
     }
 
-    for inst in &instances {
-        if inst.status == EventStatus::Cancelled || inst.self_rsvp == RsvpStatus::Declined {
-            continue;
-        }
-        if !instance_has_not_ended(inst, now, local_tz) {
-            continue;
-        }
-        let Some(ev_record) = event_cache.get(&inst.event_id) else {
-            continue;
-        };
-        let cal = cal_map.get(&inst.calendar_id);
-        let triggers = resolve_popup_triggers(ev_record, cal, &inst.start_at, local_tz);
-
-        for trig in triggers {
-            if trig.fire_at < window_start || trig.fire_at > window_end {
-                continue;
-            }
-            if state
+    let candidates = select_due_reminders(
+        now,
+        local_tz,
+        is_catchup,
+        &instances,
+        &event_cache,
+        &cal_map,
+        &settings,
+        |eid, start, mins| {
+            state
                 .db
-                .is_reminder_fired(&inst.event_id, &inst.start_at, trig.reminder_minutes)?
-            {
-                continue;
-            }
-            let title = if inst.summary.trim().is_empty() {
-                match settings.language {
-                    Language::Id => "(Tanpa judul)",
-                    Language::En => "(Untitled)",
-                }
-            } else {
-                inst.summary.trim()
-            };
-            let subtitle = format_event_subtitle(inst, trig.reminder_minutes, local_tz, &settings);
-            let xml = build_event_toast_xml(
-                &inst.event_id,
-                &inst.start_at,
-                title,
-                &subtitle,
-                inst.meeting_url.as_deref(),
-                settings.snooze_minutes,
-                settings.language,
-            );
-            let tag = format!("{}_{}_{}", inst.event_id, inst.start_at, trig.reminder_minutes);
-            if dispatch_toast_xml(&xml, Some(&tag), Some("reminders")).is_ok() {
+                .is_reminder_fired(eid, start, mins)
+                .unwrap_or(false)
+        },
+    );
+
+    for cand in candidates {
+        let xml = build_event_toast_xml(
+            &cand.event_id,
+            &cand.instance_start,
+            &cand.summary,
+            &cand.subtitle,
+            cand.meeting_url.as_deref(),
+            cand.meeting_provider,
+            &cand.location,
+            settings.snooze_minutes,
+            settings.language,
+        );
+        let tag = format!("{}_{}_{}", cand.event_id, cand.instance_start, cand.reminder_minutes);
+        if dispatch_toast_xml(&xml, Some(&tag), Some("reminders")).is_ok() {
+            for offset in cand.all_offsets_to_mark_fired {
                 let _ = state.db.mark_reminder_fired(
-                    &inst.event_id,
-                    &inst.start_at,
-                    trig.reminder_minutes,
+                    &cand.event_id,
+                    &cand.instance_start,
+                    offset,
                     &now_iso,
                 );
             }
@@ -461,7 +584,7 @@ fn run_tick(
         let _ = state.db.mark_snoozed_fired(&snooze.id);
     }
 
-    // 4. Daily Google Tasks Digest (once per local YYYY-MM-DD)
+    // 4. Daily Google Tasks Digest (once per local YYYY-MM-DD, recorded only if dispatched)
     if settings.daily_tasks_reminder_enabled {
         let target_time = NaiveTime::parse_from_str(settings.daily_tasks_reminder_time.trim(), "%H:%M")
             .unwrap_or_else(|_| NaiveTime::from_hms_opt(8, 0, 0).expect("valid 08:00"));
@@ -476,14 +599,13 @@ fn run_tick(
                 let due_tasks = state.db.list_tasks_due_on_or_before(&today_ymd)?;
                 if !due_tasks.is_empty() {
                     let xml = build_tasks_digest_toast_xml(due_tasks.len(), settings.language);
-                    let _ = dispatch_toast_xml(
-                        &xml,
-                        Some(&format!("tasks_{today_ymd}")),
-                        Some("tasks"),
-                    );
+                    if dispatch_toast_xml(&xml, Some(&format!("tasks_{today_ymd}")), Some("tasks"))
+                        .is_ok()
+                    {
+                        let encoded = serde_json::to_string(&today_ymd)?;
+                        let _ = state.db.set_setting_raw("last_task_digest_date", &encoded);
+                    }
                 }
-                let encoded = serde_json::to_string(&today_ymd)?;
-                let _ = state.db.set_setting_raw("last_task_digest_date", &encoded);
             }
         }
     }

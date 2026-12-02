@@ -184,6 +184,9 @@ class CalendarAppStore {
 
   selectedDate = $state<Date>(new Date());
   currentView = $state<CalendarView>('week');
+  navDirection = $state<-1 | 0 | 1>(0);
+  navTransitionKey = $state<number>(0);
+  gridScrollTop = $state<number | null>(null);
   loading = $state<boolean>(true);
   errorBanner = $state<string | null>(null);
   undoToast = $state<UndoToastItem | null>(null);
@@ -218,6 +221,7 @@ class CalendarAppStore {
   private tickTimer: ReturnType<typeof setInterval> | null = null;
   private mediaQuery: MediaQueryList | null = null;
   private reducedMotionQuery: MediaQueryList | null = null;
+  private windowKind: 'main' | 'popover' | 'quickadd' = 'main';
 
   applyDocumentAttributes(): void {
     if (typeof document === 'undefined') return;
@@ -231,9 +235,13 @@ class CalendarAppStore {
     }
     root.dataset.density = this.settings.density;
     i18n.setLanguage(this.settings.language);
+    if (this.windowKind === 'main') {
+      document.title = this.settings.headerTitle?.trim() || i18n.dict.appName;
+    }
   }
 
   async init(mode: 'main' | 'popover' | 'quickadd'): Promise<() => void> {
+    this.windowKind = mode;
     this.loading = true;
     this.setupEnvironmentListeners();
 
@@ -469,12 +477,28 @@ class CalendarAppStore {
     }
   }
 
-  setDate(date: Date): void {
-    this.selectedDate = new Date(date.getFullYear(), date.getMonth(), date.getDate());
+  setDate(date: Date, explicitDir?: -1 | 0 | 1): void {
+    const next = new Date(date.getFullYear(), date.getMonth(), date.getDate());
+    const prev = this.selectedDate;
+    if (next.getTime() !== prev.getTime()) {
+      const dir =
+        explicitDir !== undefined
+          ? explicitDir
+          : next.getTime() > prev.getTime()
+            ? 1
+            : -1;
+      this.navDirection = dir;
+      this.navTransitionKey += 1;
+    }
+    this.selectedDate = next;
     void this.refreshEvents();
   }
 
   setView(view: CalendarView): void {
+    if (this.currentView !== view) {
+      this.navDirection = 0;
+      this.navTransitionKey += 1;
+    }
     this.currentView = view;
     void this.refreshEvents();
   }
@@ -485,14 +509,15 @@ class CalendarAppStore {
 
   stepPeriod(delta: number): void {
     const d = this.selectedDate;
+    const dir: -1 | 1 = delta >= 0 ? 1 : -1;
     if (this.currentView === 'day') {
-      this.setDate(addDaysLocal(d, delta));
+      this.setDate(addDaysLocal(d, delta), dir);
     } else if (this.currentView === 'week') {
-      this.setDate(addDaysLocal(d, delta * 7));
+      this.setDate(addDaysLocal(d, delta * 7), dir);
     } else if (this.currentView === 'month') {
-      this.setDate(new Date(d.getFullYear(), d.getMonth() + delta, 1));
+      this.setDate(new Date(d.getFullYear(), d.getMonth() + delta, 1), dir);
     } else {
-      this.setDate(addDaysLocal(d, delta * 7));
+      this.setDate(addDaysLocal(d, delta * 7), dir);
     }
   }
 
@@ -697,11 +722,14 @@ class CalendarAppStore {
       clearTimeout(this.toastTimer);
       this.toastTimer = null;
     }
+    if (this.settings.animationMode === 'off') {
+      this.undoToast = null;
+      return;
+    }
     this.undoToast = { ...this.undoToast, closing: true };
-    const ms = this.settings.animationMode === 'off' ? 0 : 180;
     this.toastCloseTimer = setTimeout(() => {
       this.undoToast = null;
-    }, ms);
+    }, 180);
   }
 
   async triggerUndo(): Promise<void> {

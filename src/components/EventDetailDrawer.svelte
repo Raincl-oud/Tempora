@@ -16,7 +16,7 @@
   } from 'lucide-svelte';
   import { appStore } from '../lib/stores/app.svelte';
   import { resolveEventPalette } from '../lib/colors';
-  import { fmt, formatFullDate, formatTimeStr, i18n, parseYmd } from '../lib/i18n.svelte';
+  import { formatFullDate, formatTimeStr, i18n, inferPlatformLabel, parseYmd } from '../lib/i18n.svelte';
   import { ipc } from '../lib/ipc';
   import { formatReminderText } from '../lib/reminders';
   import { formatRruleDescription } from '../lib/rrule';
@@ -63,20 +63,9 @@
     return `${formatFullDate(s, i18n.lang)} ${formatTimeStr(s, appStore.settings.timeFormat)} – ${formatFullDate(e, i18n.lang)} ${formatTimeStr(e, appStore.settings.timeFormat)}`;
   });
 
-  const providerLabel = $derived.by(() => {
-    switch (event.meetingProvider) {
-      case 'meet':
-        return 'Google Meet';
-      case 'zoom':
-        return 'Zoom';
-      case 'teams':
-        return 'Microsoft Teams';
-      case 'webex':
-        return 'Webex';
-      default:
-        return 'Meeting';
-    }
-  });
+  const joinLabel = $derived(
+    inferPlatformLabel(event.meetingUrl, event.meetingProvider),
+  );
 
   async function copyMeetingLink() {
     if (!event.meetingUrl) return;
@@ -200,7 +189,7 @@
           style="background-color: var(--accent); color: var(--on-accent);"
         >
           <Video size={16} />
-          <span>{fmt(d.detail.joinWith, { provider: providerLabel })}</span>
+          <span>{joinLabel}</span>
           <ExternalLink size={14} />
         </button>
         <button

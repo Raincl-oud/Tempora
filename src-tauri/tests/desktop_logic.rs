@@ -1,16 +1,20 @@
+use std::collections::{HashMap, HashSet};
+
 use chrono::{TimeZone, Utc};
 use chrono_tz::Asia::Jakarta;
 use gcalender_lib::desktop::next_event::compute_taskbar_model;
+use gcalender_lib::desktop::scheduler::select_due_reminders;
 use gcalender_lib::desktop::toast_xml::{
     build_event_toast_xml, build_event_toast_xml_for_record, build_tasks_digest_toast_xml,
-    escape_xml, parse_toast_uri,
+    escape_xml, parse_toast_uri, resolve_toast_primary_action,
 };
 use gcalender_lib::desktop::windows::should_open_main_on_startup;
 use gcalender_lib::models::{
-    EventInstance, EventRecord, EventStatus, Language, MeetingProvider, Provenance, RsvpStatus,
-    TimeFormat, ToastDeepLinkAction,
+    AppSettings, CalendarRecord, EventInstance, EventRecord, EventStatus, Language,
+    MeetingProvider, Provenance, ReminderMethod, ReminderRule, RsvpStatus, TimeFormat,
+    ToastDeepLinkAction,
 };
-use gcalender_lib::recurrence::extract_meeting_url;
+use gcalender_lib::recurrence::{build_event_instance, extract_meeting_url};
 
 fn timed_instance(
     id: &str,
@@ -297,6 +301,8 @@ fn toast_xml_escapes_entities_includes_join_only_with_meeting_url_and_roundtrips
         "Design & Sync <Q4> \"Final\"",
         "10:00 – 11:00 · Room 'A'",
         meet_url.as_deref(),
+        Some(MeetingProvider::Meet),
+        "Room 'A'",
         5,
         Language::Id,
     );
@@ -305,7 +311,7 @@ fn toast_xml_escapes_entities_includes_join_only_with_meeting_url_and_roundtrips
     assert!(xml_with_meet.contains("scenario=\"reminder\""));
     assert!(xml_with_meet.contains("Design &amp; Sync &lt;Q4&gt; &quot;Final&quot;"));
     assert!(xml_with_meet.contains("Room &apos;A&apos;"));
-    assert!(xml_with_meet.contains("content=\"Gabung Meeting\""));
+    assert!(xml_with_meet.contains("content=\"Join Meet\""));
     assert!(xml_with_meet.contains("content=\"Tunda 5 mnt\""));
     assert!(xml_with_meet.contains("gcalender://toast?action=join&amp;event=evt%261%3C2%3E"));
 
@@ -315,10 +321,13 @@ fn toast_xml_escapes_entities_includes_join_only_with_meeting_url_and_roundtrips
         "Lunch Break",
         "12:00",
         None,
+        None,
+        "",
         10,
         Language::En,
     );
-    assert!(!xml_no_meet.contains("Join Meeting"));
+    assert!(xml_no_meet.contains("content=\"Go to Event\""));
+    assert!(xml_no_meet.contains("action=open&amp;event=evt_plain"));
     assert!(!xml_no_meet.contains("action=join"));
     assert!(xml_no_meet.contains("content=\"Snooze 10m\""));
 
@@ -461,7 +470,7 @@ fn toast_xml_from_event_record_extracts_meeting_url_and_startup_args_check() {
         5,
         Language::En,
     );
-    assert!(xml.contains("content=\"Join Meeting\""));
+    assert!(xml.contains("content=\"Join Zoom\""));
     assert!(xml.contains("action=join&amp;event=evt_zoom_1"));
 
     let join_parsed = parse_toast_uri(
@@ -484,4 +493,243 @@ fn toast_xml_from_event_record_extracts_meeting_url_and_startup_args_check() {
         "gcalender.exe".to_string(),
         "gcalender://toast?action=open&event=e1&start=s1".to_string()
     ]));
+}
+
+#[test]
+fn dynamic_toast_primary_action_labels_cover_all_platforms_and_locations() {
+    let cases = [
+        (
+            Some("https://meet.google.com/abc-defg-hij"),
+            Some(MeetingProvider::Meet),
+            "",
+            "Join Meet",
+            "join",
+        ),
+        (
+            Some("https://teams.microsoft.com/l/meetup-join/19%3ameeting"),
+            Some(MeetingProvider::Teams),
+            "",
+            "Join Teams",
+            "join",
+        ),
+        (
+            Some("https://us05web.zoom.us/j/123456"),
+            Some(MeetingProvider::Zoom),
+            "",
+            "Join Zoom",
+            "join",
+        ),
+        (
+            Some("https://discord.gg/rust-lang"),
+            Some(MeetingProvider::Discord),
+            "",
+            "Join Discord",
+            "join",
+        ),
+        (
+            Some("https://company.webex.com/meet/room"),
+            Some(MeetingProvider::Webex),
+            "",
+            "Join Webex",
+            "join",
+        ),
+        (
+            Some("https://meet.jit.si/myroom"),
+            Some(MeetingProvider::Jitsi),
+            "",
+            "Join Jitsi",
+            "join",
+        ),
+        (None, None, "  Room   302 \nSecond line", "Go to Room 302", "open"),
+        (
+            None,
+            None,
+            "Gedung Labtek V Ruang Diskusi Lantai 3",
+            "Go to Gedung Labtek V R…",
+            "open",
+        ),
+        (
+            None,
+            None,
+            "https://maps.google.com/?q=Office",
+            "Go to https://maps.goog…",
+            "open_location",
+        ),
+        (None, None, "   \n  ", "Go to Event", "open"),
+    ];
+
+    for (url, prov, loc, expected_label, expected_action) in cases {
+        let resolved = resolve_toast_primary_action(url, prov, loc);
+        assert_eq!(resolved.label, expected_label, "url={url:?}, loc={loc}");
+        assert_eq!(resolved.action, expected_action, "url={url:?}, loc={loc}");
+    }
+
+    let loc_xml = build_event_toast_xml(
+        "evt_loc",
+        "2026-12-02T03:00:00Z",
+        "Lunch",
+        "10:00",
+        None,
+        None,
+        "https://maps.example.com/spot",
+        5,
+        Language::En,
+    );
+    assert!(loc_xml.contains("action=open_location&amp;event=evt_loc"));
+    assert_eq!(
+        parse_toast_uri("gcalender://toast?action=open_location&event=evt_loc&start=2026-12-02T03%3A00%3A00Z"),
+        Some(ToastDeepLinkAction::OpenLocation {
+            event_id: "evt_loc".to_string(),
+            instance_start: "2026-12-02T03:00:00Z".to_string(),
+        })
+    );
+}
+
+#[test]
+fn catchup_reminders_fire_missed_today_once_dedup_multi_offsets_and_ignore_yesterday() {
+    use gcalender_lib::models::AccessRole;
+
+    let cal = CalendarRecord {
+        id: "cal_1".to_string(),
+        summary: "Main".to_string(),
+        description: String::new(),
+        time_zone: "Asia/Jakarta".to_string(),
+        color_id: None,
+        background_color: "#1A73E8".to_string(),
+        foreground_color: "#FFFFFF".to_string(),
+        access_role: AccessRole::Owner,
+        is_primary: true,
+        is_selected: true,
+        default_reminders: vec![
+            ReminderRule { method: ReminderMethod::Popup, minutes: 60 },
+            ReminderRule { method: ReminderMethod::Popup, minutes: 10 },
+        ],
+        all_day_default_reminders: vec![],
+        provenance: Provenance::Local,
+        has_sync_token: false,
+        updated_at: "2026-12-02T00:00:00Z".to_string(),
+        sync_token: None,
+        etag: None,
+        deleted_at: None,
+    };
+
+    let make_rec = |id: &str, summary: &str, start_at: &str, end_at: &str| EventRecord {
+        id: id.to_string(),
+        calendar_id: "cal_1".to_string(),
+        ical_uid: None,
+        summary: summary.to_string(),
+        description: String::new(),
+        location: "Office".to_string(),
+        start_at: start_at.to_string(),
+        end_at: end_at.to_string(),
+        start_tz: "Asia/Jakarta".to_string(),
+        end_tz: "Asia/Jakarta".to_string(),
+        is_all_day: false,
+        color_id: None,
+        status: EventStatus::Confirmed,
+        visibility: "default".to_string(),
+        transparency: "opaque".to_string(),
+        rrule: None,
+        exdate: vec![],
+        rdate: vec![],
+        recurring_event_id: None,
+        original_start_time: None,
+        use_default_reminders: true,
+        reminders_overrides: vec![],
+        organizer_email: None,
+        organizer_display_name: None,
+        is_organizer: true,
+        guests_can_modify: false,
+        self_rsvp: RsvpStatus::Accepted,
+        attendees: vec![],
+        conference_url: None,
+        conference_data_json: None,
+        pending_meet: false,
+        pending_send_updates: None,
+        provenance: Provenance::Local,
+        etag: None,
+        updated_at: "2026-12-02T00:00:00Z".to_string(),
+        deleted_at: None,
+    };
+
+    // Today 2026-12-02 14:00 WIB == 07:00 UTC
+    let now = Utc.with_ymd_and_hms(2026, 12, 2, 7, 0, 0).unwrap();
+
+    // Event earlier today (09:00-10:00 WIB == 02:00-03:00 UTC) -> both 60m & 10m triggers missed today
+    let today_past = make_rec(
+        "evt_today_past",
+        "Morning Standup",
+        "2026-12-02T02:00:00Z",
+        "2026-12-02T03:00:00Z",
+    );
+    // Event yesterday (2026-12-01 14:00-15:00 WIB == 07:00-08:00 UTC) -> must be ignored
+    let yesterday_ev = make_rec(
+        "evt_yesterday",
+        "Yesterday Sync",
+        "2026-12-01T07:00:00Z",
+        "2026-12-01T08:00:00Z",
+    );
+
+    let mut records = HashMap::new();
+    records.insert(today_past.id.clone(), today_past.clone());
+    records.insert(yesterday_ev.id.clone(), yesterday_ev.clone());
+
+    let mut cals = HashMap::new();
+    cals.insert(cal.id.clone(), cal.clone());
+
+    let instances = vec![
+        build_event_instance(&today_past, Some(&cal), false, false),
+        build_event_instance(&yesterday_ev, Some(&cal), false, false),
+    ];
+
+    let mut settings = AppSettings::default();
+    settings.language = Language::En;
+
+    let mut fired_set: HashSet<(String, String, u32)> = HashSet::new();
+
+    // 1. Cold boot catch-up: fires 1 toast for today's past event (latest trigger = 10m), marks both [60, 10], ignores yesterday
+    let due = select_due_reminders(
+        now,
+        Jakarta,
+        true,
+        &instances,
+        &records,
+        &cals,
+        &settings,
+        |eid, st, mins| fired_set.contains(&(eid.to_string(), st.to_string(), mins)),
+    );
+    assert_eq!(due.len(), 1);
+    assert_eq!(due[0].event_id, "evt_today_past");
+    assert_eq!(due[0].reminder_minutes, 10);
+    assert_eq!(due[0].all_offsets_to_mark_fired, vec![60, 10]);
+
+    for off in &due[0].all_offsets_to_mark_fired {
+        fired_set.insert((due[0].event_id.clone(), due[0].instance_start.clone(), *off));
+    }
+
+    // 2. Restart same day: all offsets already fired -> 0 toasts
+    let due_restart = select_due_reminders(
+        now,
+        Jakarta,
+        true,
+        &instances,
+        &records,
+        &cals,
+        &settings,
+        |eid, st, mins| fired_set.contains(&(eid.to_string(), st.to_string(), mins)),
+    );
+    assert!(due_restart.is_empty());
+
+    // 3. Normal background tick (`is_catchup = false`): ended past event must NOT fire even if unfired
+    let due_normal = select_due_reminders(
+        now,
+        Jakarta,
+        false,
+        &instances,
+        &records,
+        &cals,
+        &settings,
+        |_, _, _| false,
+    );
+    assert!(due_normal.is_empty());
 }

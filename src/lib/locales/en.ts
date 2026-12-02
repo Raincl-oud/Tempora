@@ -85,6 +85,8 @@ export const enLocale: LocaleDictionary = {
     densityLabel: 'View density',
     tasksToggle: 'Google Tasks',
     settings: 'Settings',
+    editHeaderTitle: 'Click to rename header',
+    viewMenuLabel: 'Switch calendar view',
   },
   sidebar: {
     createButton: 'Create',
@@ -121,6 +123,7 @@ export const enLocale: LocaleDictionary = {
     eventMoved: 'Event moved',
     eventResized: 'Event duration updated',
     eventDeleted: 'Event deleted',
+    viewFullDetails: 'View full details',
   },
   editor: {
     createTitle: 'Create Event',
@@ -268,6 +271,8 @@ export const enLocale: LocaleDictionary = {
     setupGoogle: 'Connect Google',
     disconnectGoogle: 'Disconnect',
     appearanceSection: 'Appearance & Language',
+    headerName: 'App Header Name',
+    headerNamePlaceholder: 'GCalender',
     language: 'Interface Language',
     languageId: 'Bahasa Indonesia',
     languageEn: 'English',

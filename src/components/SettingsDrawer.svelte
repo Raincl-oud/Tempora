@@ -31,9 +31,11 @@
   const d = $derived(i18n.dict);
   let toastTestSent = $state(false);
   let shortcutDraft = $state(appStore.settings.quickAddShortcut);
+  let headerTitleDraft = $state(appStore.settings.headerTitle ?? '');
 
   $effect(() => {
     shortcutDraft = appStore.settings.quickAddShortcut;
+    headerTitleDraft = appStore.settings.headerTitle ?? '';
   });
 
   function parseSnapshotSummary(json: string): string {
@@ -184,6 +186,33 @@
       <h3 class="text-[14px] font-semibold" style="color: var(--text-primary);">
         {d.settings.appearanceSection}
       </h3>
+
+      <label class="block space-y-1">
+        <span class="block text-[12px] font-medium" style="color: var(--text-secondary);">
+          {d.settings.headerName}
+        </span>
+        <input
+          type="text"
+          maxlength={32}
+          bind:value={headerTitleDraft}
+          placeholder={d.settings.headerNamePlaceholder}
+          onblur={() => {
+            const trimmed = headerTitleDraft.trim().slice(0, 32);
+            const nextVal = trimmed && trimmed !== d.appName ? trimmed : null;
+            if (nextVal !== appStore.settings.headerTitle) {
+              void appStore.updateSettings({ headerTitle: nextVal });
+            }
+          }}
+          onkeydown={(e) => {
+            if (e.key === 'Enter') {
+              e.preventDefault();
+              e.currentTarget.blur();
+            }
+          }}
+          class="h-9 w-full rounded-lg border px-2.5 text-[13px]"
+          style="background-color: var(--bg-surface); border-color: var(--border-subtle); color: var(--text-primary);"
+        />
+      </label>
 
       <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
         <label class="space-y-1">

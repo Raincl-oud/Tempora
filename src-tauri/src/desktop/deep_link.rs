@@ -8,6 +8,23 @@ use crate::models::{ToastActionKind, ToastDeepLinkAction, ToastFocusPayload, Win
 use crate::recurrence::extract_meeting_url;
 use crate::state::{AppState, DesktopSignal};
 
+fn extract_http_url_from_location(location: &str) -> Option<String> {
+    for line in location.lines() {
+        for token in line.split_whitespace() {
+            let stripped = token.trim_start_matches(|c: char| matches!(c, '(' | '<' | '[' | '"' | '\''));
+            let lower = stripped.to_ascii_lowercase();
+            if lower.starts_with("http://") || lower.starts_with("https://") {
+                let cleaned = stripped
+                    .trim_end_matches(|c: char| matches!(c, '.' | ',' | ';' | ')' | '>' | ']' | '"' | '\''));
+                if !cleaned.is_empty() {
+                    return Some(cleaned.to_string());
+                }
+            }
+        }
+    }
+    None
+}
+
 pub fn handle_args(app: &AppHandle, argv: &[String]) {
     for raw in argv {
         let cleaned = raw.trim().trim_matches('"');
@@ -26,10 +43,6 @@ pub fn handle_uri(app: &AppHandle, raw_uri: &str) {
         ToastDeepLinkAction::Open {
             event_id,
             instance_start,
-        }
-        | ToastDeepLinkAction::OpenLocation {
-            event_id,
-            instance_start,
         } => {
             request_open_window(
                 app,
@@ -40,6 +53,29 @@ pub fn handle_uri(app: &AppHandle, raw_uri: &str) {
                     action: ToastActionKind::Open,
                 }),
             );
+        }
+        ToastDeepLinkAction::OpenLocation {
+            event_id,
+            instance_start,
+        } => {
+            let location_url = app
+                .try_state::<AppState>()
+                .and_then(|state| state.db.get_event(&event_id).ok().flatten())
+                .and_then(|ev| extract_http_url_from_location(&ev.location));
+
+            if let Some(url) = location_url {
+                let _ = app.opener().open_url(url, None::<&str>);
+            } else {
+                request_open_window(
+                    app,
+                    WindowKind::Popover,
+                    Some(ToastFocusPayload {
+                        event_id,
+                        instance_start,
+                        action: ToastActionKind::Open,
+                    }),
+                );
+            }
         }
         ToastDeepLinkAction::Join {
             event_id,

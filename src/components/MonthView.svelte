@@ -13,12 +13,20 @@
   import type { EventInstance, TaskRecord } from '../lib/types';
 
   interface Props {
-    onSelectEvent: (ev: EventInstance) => void;
+    selectedEventKey?: string | null;
+    onSelectEvent: (ev: EventInstance, anchorRect?: DOMRect) => void;
+    onContextEvent: (ev: EventInstance, x: number, y: number) => void;
     onDayCreate: (day: Date) => void;
     onJumpToDay: (day: Date) => void;
   }
 
-  let { onSelectEvent, onDayCreate, onJumpToDay }: Props = $props();
+  let {
+    selectedEventKey = null,
+    onSelectEvent,
+    onContextEvent,
+    onDayCreate,
+    onJumpToDay,
+  }: Props = $props();
 
   const d = $derived(i18n.dict);
   const today = $derived(new Date(appStore.nowMs));
@@ -60,7 +68,7 @@
   let overflowDayYmd = $state<string | null>(null);
 </script>
 
-<div class="gm3-view-stage flex h-full flex-col overflow-hidden select-none">
+<div class="flex h-full flex-col overflow-hidden select-none">
   <!-- Weekday Header Row -->
   <div
     class="grid shrink-0 grid-cols-7 border-b"
@@ -117,10 +125,21 @@
           {#each visibleEvents as ev (ev.instanceKey)}
             {@const pal = resolveEventPalette(ev.colorId, ev.effectiveColorHex, appStore.isDark)}
             {@const isDeclined = ev.selfRsvp === 'declined'}
+            {@const isActive = selectedEventKey === ev.instanceKey}
             <button
               type="button"
-              onclick={() => onSelectEvent(ev)}
-              class="gm3-pressable flex h-[20px] w-full shrink-0 items-center gap-1 rounded px-1.5 text-left text-[11px]"
+              data-event-card
+              data-event-key={ev.instanceKey}
+              onclick={(e) =>
+                onSelectEvent(ev, (e.currentTarget as HTMLElement).getBoundingClientRect())}
+              oncontextmenu={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                onContextEvent(ev, e.clientX, e.clientY);
+              }}
+              class="gm3-pressable flex h-[20px] w-full shrink-0 items-center gap-1 rounded px-1.5 text-left text-[11px] {isActive
+                ? 'gm3-event-active'
+                : ''}"
               style={ev.isAllDay
                 ? `background-color: ${pal.solidBg}; color: ${pal.solidText}; opacity: ${isDeclined ? 0.55 : 1};`
                 : `background-color: ${pal.bg}; color: ${pal.text}; opacity: ${isDeclined ? 0.55 : 1};`}
@@ -191,13 +210,24 @@
             </div>
             {#each dayEvents as ev (ev.instanceKey)}
               {@const pal = resolveEventPalette(ev.colorId, ev.effectiveColorHex, appStore.isDark)}
+              {@const isActive = selectedEventKey === ev.instanceKey}
               <button
                 type="button"
-                onclick={() => {
+                data-event-card
+                data-event-key={ev.instanceKey}
+                onclick={(e) => {
+                  const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
                   overflowDayYmd = null;
-                  onSelectEvent(ev);
+                  onSelectEvent(ev, rect);
                 }}
-                class="flex w-full items-center gap-1.5 rounded px-1.5 py-1 text-left text-[11px]"
+                oncontextmenu={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  onContextEvent(ev, e.clientX, e.clientY);
+                }}
+                class="flex w-full items-center gap-1.5 rounded px-1.5 py-1 text-left text-[11px] {isActive
+                  ? 'gm3-event-active'
+                  : ''}"
                 style="background-color: {pal.bg}; color: {pal.text};"
               >
                 <span class="h-2 w-2 shrink-0 rounded-full" style="background-color: {pal.solidBg};"></span>

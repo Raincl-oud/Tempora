@@ -1,4 +1,4 @@
-import type { Language } from '../types';
+import type { Language, MeetingProvider } from '../types';
 import { idLocale, type LocaleDictionary } from './id';
 import { enLocale } from './en';
 
@@ -105,3 +105,60 @@ export function formatCountdown(targetMs: number, nowMs: number, lang: Language)
   if (mins > 0) return `${mins}m ${pad2(secs)}d`;
   return `${secs} dtk`;
 }
+
+const PROVIDER_LABELS: Record<Exclude<MeetingProvider, 'other'>, string> = {
+  meet: 'Meet',
+  zoom: 'Zoom',
+  teams: 'Teams',
+  discord: 'Discord',
+  webex: 'Webex',
+  jitsi: 'Jitsi',
+  slack: 'Slack',
+  whereby: 'Whereby',
+  gather: 'Gather',
+  skype: 'Skype',
+  goto: 'GoTo',
+  chime: 'Chime',
+};
+
+export function inferPlatformLabel(
+  url: string | null | undefined,
+  provider: MeetingProvider | null | undefined,
+): string {
+  if (provider && provider !== 'other') {
+    return `Join ${PROVIDER_LABELS[provider]}`;
+  }
+  if (url) {
+    try {
+      const parsed = new URL(url.trim());
+      const host = parsed.hostname.replace(/^www\./i, '');
+      const parts = host.split('.');
+      let stem = parts[0] ?? '';
+      if (parts.length >= 2) {
+        const candidate = parts[parts.length - 2];
+        if (
+          ['co', 'com', 'org', 'net', 'gov', 'ac'].includes(candidate.toLowerCase()) &&
+          parts.length >= 3
+        ) {
+          stem = parts[parts.length - 3];
+        } else {
+          stem = candidate;
+        }
+      }
+      const clean = stem.trim();
+      if (
+        clean &&
+        !['localhost', '127', 'example', 'cal'].includes(clean.toLowerCase())
+      ) {
+        const cap = clean.charAt(0).toUpperCase() + clean.slice(1);
+        if (cap.length <= 14) {
+          return `Join ${cap}`;
+        }
+      }
+    } catch {
+      // ignore invalid URL
+    }
+  }
+  return 'Join Meeting';
+}
+

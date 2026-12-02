@@ -2,7 +2,7 @@ use chrono::{Duration, Utc};
 use tauri::{AppHandle, State, WebviewWindow};
 
 use crate::desktop::scheduler::send_test_toast;
-use crate::desktop::windows::{destroy_window, open_window_async};
+use crate::desktop::windows::{destroy_window, hide_popover, open_window_async};
 use crate::models::{
     AppError, Language, TaskbarHostStatus, ToastActionKind, ToastFocusPayload, WindowKind,
 };
@@ -33,7 +33,11 @@ pub async fn open_window(
 
 #[tauri::command]
 pub async fn close_current_window(window: WebviewWindow) -> Result<(), AppError> {
-    destroy_window(&window)
+    if window.label() == "popover" {
+        hide_popover(&window)
+    } else {
+        destroy_window(&window)
+    }
 }
 
 #[tauri::command]

@@ -1,7 +1,10 @@
 <script lang="ts">
+  import { onMount } from 'svelte';
   import {
     AlertTriangle,
     Calendar,
+    Check,
+    ChevronDown,
     ChevronLeft,
     ChevronRight,
     ListTodo,
@@ -11,21 +14,101 @@
     Search,
     Settings,
     WifiOff,
+    X,
   } from 'lucide-svelte';
   import { appStore } from '../lib/stores/app.svelte';
   import { fmt, getWeekDates, i18n } from '../lib/i18n.svelte';
-  import type { CalendarView } from '../lib/types';
+  import SearchDropdown from './SearchDropdown.svelte';
+  import type { CalendarView, EventInstance } from '../lib/types';
 
   interface Props {
-    onOpenPalette: () => void;
+    onSelectEvent: (ev: EventInstance) => void;
+    onCreateEvent: () => void;
     onOpenSettings: () => void;
     onToggleLeftSidebar: () => void;
     onToggleTasks: () => void;
   }
 
-  let { onOpenPalette, onOpenSettings, onToggleLeftSidebar, onToggleTasks }: Props = $props();
+  let {
+    onSelectEvent,
+    onCreateEvent,
+    onOpenSettings,
+    onToggleLeftSidebar,
+    onToggleTasks,
+  }: Props = $props();
 
   const d = $derived(i18n.dict);
+  const displayHeaderTitle = $derived(
+    appStore.settings.headerTitle?.trim() || d.appName,
+  );
+
+  // Inline editable header title (#1)
+  let editingHeader = $state(false);
+  let headerDraft = $state('');
+  let headerInputEl: HTMLInputElement | undefined = $state();
+
+  function startEditHeader() {
+    headerDraft = displayHeaderTitle;
+    editingHeader = true;
+    requestAnimationFrame(() => {
+      headerInputEl?.focus();
+      headerInputEl?.select();
+    });
+  }
+
+  function saveHeader() {
+    if (!editingHeader) return;
+    editingHeader = false;
+    const trimmed = headerDraft.trim().slice(0, 32);
+    const nextVal = trimmed && trimmed !== d.appName ? trimmed : null;
+    if (nextVal !== appStore.settings.headerTitle) {
+      void appStore.updateSettings({ headerTitle: nextVal });
+    }
+  }
+
+  function cancelHeader() {
+    editingHeader = false;
+  }
+
+  // Inline search bar + anchored SearchDropdown (#2)
+  let searchQuery = $state('');
+  let searchOpen = $state(false);
+  let searchActiveIndex = $state(0);
+  let searchInputEl: HTMLInputElement | undefined = $state();
+  let searchWrapEl: HTMLDivElement | undefined = $state();
+  let dropdownRef: SearchDropdown | undefined = $state();
+
+  export function focusSearch() {
+    searchOpen = true;
+    requestAnimationFrame(() => {
+      searchInputEl?.focus();
+      searchInputEl?.select();
+    });
+  }
+
+  export function closeMenus() {
+    searchOpen = false;
+    viewMenuOpen = false;
+    editingHeader = false;
+  }
+
+  // Single unified View Switcher dropdown (#3)
+  let viewMenuOpen = $state(false);
+  let viewMenuWrapEl: HTMLDivElement | undefined = $state();
+
+  onMount(() => {
+    const onPointerDown = (e: PointerEvent) => {
+      const target = e.target as Node;
+      if (searchOpen && searchWrapEl && !searchWrapEl.contains(target)) {
+        searchOpen = false;
+      }
+      if (viewMenuOpen && viewMenuWrapEl && !viewMenuWrapEl.contains(target)) {
+        viewMenuOpen = false;
+      }
+    };
+    window.addEventListener('pointerdown', onPointerDown, true);
+    return () => window.removeEventListener('pointerdown', onPointerDown, true);
+  });
 
   const periodTitle = $derived.by(() => {
     const anchor = appStore.selectedDate;
@@ -56,17 +139,42 @@
     { id: 'agenda', label: () => d.topbar.viewAgenda, keyHint: 'A' },
   ];
 
+  const activeViewLabel = $derived(
+    viewOptions.find((v) => v.id === appStore.currentView)?.label() ?? d.topbar.viewWeek,
+  );
+
   function toggleDensity() {
     const next = appStore.settings.density === 'comfortable' ? 'compact' : 'comfortable';
     void appStore.updateSettings({ density: next });
   }
+
+  function handleSearchKeyDown(e: KeyboardEvent) {
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      searchOpen = false;
+      searchInputEl?.blur();
+      return;
+    }
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      searchOpen = true;
+      dropdownRef?.moveSelection(1);
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      searchOpen = true;
+      dropdownRef?.moveSelection(-1);
+    } else if (e.key === 'Enter') {
+      e.preventDefault();
+      dropdownRef?.runActive();
+    }
+  }
 </script>
 
 <header
-  class="flex h-14 shrink-0 items-center justify-between gap-2 border-b px-3 select-none"
+  class="relative z-30 flex h-14 shrink-0 items-center justify-between gap-2 border-b px-3 select-none"
   style="background-color: var(--bg-surface); border-color: var(--border-subtle);"
 >
-  <!-- Left: Sidebar toggle, Brand, Today, Nav, Period Title -->
+  <!-- Left: Sidebar toggle, Editable Header Name, Today, Nav, Period Title -->
   <div class="flex min-w-0 items-center gap-1.5 sm:gap-2">
     <button
       type="button"
@@ -81,17 +189,42 @@
 
     <div class="mr-1 hidden items-center gap-2 sm:flex">
       <span
-        class="flex h-7 w-7 items-center justify-center rounded-lg"
+        class="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg"
         style="background-color: var(--accent-container); color: var(--on-accent-container);"
       >
         <Calendar size={16} />
       </span>
-      <span
-        class="text-[17px] font-semibold tracking-tight"
-        style="color: var(--text-primary);"
-      >
-        {d.appName}
-      </span>
+
+      {#if editingHeader}
+        <input
+          bind:this={headerInputEl}
+          bind:value={headerDraft}
+          maxlength={32}
+          onblur={saveHeader}
+          onkeydown={(e) => {
+            if (e.key === 'Enter') {
+              e.preventDefault();
+              saveHeader();
+            } else if (e.key === 'Escape') {
+              e.preventDefault();
+              cancelHeader();
+            }
+          }}
+          aria-label={d.settings.headerName}
+          class="h-7 w-36 rounded-md border px-2 text-[15px] font-semibold outline-none"
+          style="background-color: var(--bg-elevated); border-color: var(--accent); color: var(--text-primary);"
+        />
+      {:else}
+        <button
+          type="button"
+          onclick={startEditHeader}
+          title={d.topbar.editHeaderTitle}
+          class="gm3-hover-surface max-w-[160px] truncate rounded-md px-1.5 py-0.5 text-[17px] font-semibold tracking-tight"
+          style="color: var(--text-primary);"
+        >
+          {displayHeaderTitle}
+        </button>
+      {/if}
     </div>
 
     <button
@@ -135,24 +268,71 @@
     </h1>
   </div>
 
-  <!-- Right: Ctrl+K, Sync & Conflict Badge, View Switcher, Density, Tasks, Settings -->
+  <!-- Right: Anchored Search Input, Conflict/Sync, View Dropdown, Density, Tasks, Settings -->
   <div class="flex shrink-0 items-center gap-1.5">
-    <button
-      type="button"
-      onclick={onOpenPalette}
-      title={d.topbar.searchShortcut}
-      class="gm3-pressable gm3-hover-surface instant-surface flex h-8 items-center gap-2 rounded-full border px-2.5 text-[12px]"
-      style="border-color: var(--border-subtle); background-color: var(--bg-elevated); color: var(--text-muted);"
-    >
-      <Search size={14} />
-      <span class="hidden md:inline">{d.common.search}</span>
-      <kbd
-        class="hidden rounded px-1.5 py-0.5 text-[11px] font-medium lg:inline"
-        style="background-color: var(--bg-surface); color: var(--text-secondary);"
+    <!-- Anchored Inline Search Bar + SearchDropdown -->
+    <div bind:this={searchWrapEl} class="relative">
+      <div
+        class="flex h-8 w-40 items-center gap-1.5 rounded-full border px-2.5 sm:w-56 md:w-64"
+        style="border-color: {searchOpen
+          ? 'var(--accent)'
+          : 'var(--border-subtle)'}; background-color: var(--bg-elevated);"
       >
-        Ctrl+K
-      </kbd>
-    </button>
+        <Search size={14} class="shrink-0" style="color: var(--text-muted);" />
+        <input
+          bind:this={searchInputEl}
+          bind:value={searchQuery}
+          type="text"
+          onfocus={() => (searchOpen = true)}
+          oninput={() => {
+            searchOpen = true;
+            searchActiveIndex = 0;
+          }}
+          onkeydown={handleSearchKeyDown}
+          placeholder={d.common.search}
+          aria-label={d.topbar.searchShortcut}
+          class="min-w-0 flex-1 bg-transparent text-[12px] outline-none"
+          style="color: var(--text-primary);"
+        />
+        {#if searchQuery}
+          <button
+            type="button"
+            onclick={() => {
+              searchQuery = '';
+              searchInputEl?.focus();
+            }}
+            aria-label={d.common.close}
+            class="flex h-4 w-4 shrink-0 items-center justify-center rounded-full"
+            style="color: var(--text-muted);"
+          >
+            <X size={12} />
+          </button>
+        {:else}
+          <kbd
+            class="hidden rounded px-1.5 py-0.5 text-[10px] font-medium lg:inline"
+            style="background-color: var(--bg-surface); color: var(--text-muted);"
+          >
+            Ctrl+K
+          </kbd>
+        {/if}
+      </div>
+
+      {#if searchOpen}
+        <SearchDropdown
+          bind:this={dropdownRef}
+          query={searchQuery}
+          activeIndex={searchActiveIndex}
+          onChangeActiveIndex={(idx) => (searchActiveIndex = idx)}
+          onClose={() => {
+            searchOpen = false;
+            searchInputEl?.blur();
+          }}
+          {onSelectEvent}
+          {onCreateEvent}
+          {onOpenSettings}
+        />
+      {/if}
+    </div>
 
     <!-- Open Conflicts Badge -->
     {#if appStore.openConflicts.length > 0}
@@ -173,7 +353,7 @@
       onclick={() => appStore.syncNow()}
       title={d.topbar.syncNow}
       aria-label={d.topbar.syncNow}
-      class="gm3-pressable gm3-hover-surface flex h-8 items-center gap-1.5 rounded-full px-2.5 text-[12px]"
+      class="gm3-pressable gm3-hover-surface flex h-8 items-center gap-1.5 rounded-full px-2 text-[12px]"
       style="color: {appStore.sync.state === 'error'
         ? 'var(--danger)'
         : appStore.sync.state === 'offline'
@@ -192,15 +372,6 @@
             : ''}
         />
       {/if}
-      <span class="hidden xl:inline">
-        {appStore.sync.state === 'syncing'
-          ? d.topbar.syncSyncing
-          : appStore.sync.state === 'offline'
-            ? d.topbar.syncOffline
-            : appStore.sync.state === 'error'
-              ? d.topbar.syncError
-              : d.topbar.syncIdle}
-      </span>
       {#if appStore.sync.pendingQueueCount > 0}
         <span
           class="tabular-nums rounded-full px-1.5 py-0.2 text-[11px] font-medium"
@@ -211,43 +382,62 @@
       {/if}
     </button>
 
-    <!-- View Selector Segmented Control -->
-    <div
-      role="tablist"
-      aria-label="Calendar view"
-      class="hidden items-center rounded-full border p-0.5 sm:flex"
-      style="border-color: var(--border-subtle); background-color: var(--bg-elevated);"
-    >
-      {#each viewOptions as opt (opt.id)}
-        {@const active = appStore.currentView === opt.id}
-        <button
-          type="button"
-          role="tab"
-          aria-selected={active}
-          title={`${opt.label()} (${opt.keyHint})`}
-          onclick={() => appStore.setView(opt.id)}
-          class="gm3-pressable instant-surface h-7 rounded-full px-2.5 text-[12px] font-medium"
-          style={active
-            ? 'background-color: var(--accent-container); color: var(--on-accent-container);'
-            : 'color: var(--text-secondary);'}
-        >
-          {opt.label()}
-        </button>
-      {/each}
-    </div>
+    <!-- Single Unified View Switcher Dropdown (#3) -->
+    <div bind:this={viewMenuWrapEl} class="relative">
+      <button
+        type="button"
+        aria-haspopup="menu"
+        aria-expanded={viewMenuOpen}
+        aria-label={d.topbar.viewMenuLabel}
+        onclick={() => (viewMenuOpen = !viewMenuOpen)}
+        onkeydown={(e) => {
+          if (e.key === 'Escape') viewMenuOpen = false;
+        }}
+        class="gm3-pressable gm3-hover-surface flex h-8 items-center gap-1.5 rounded-full border px-3 text-[12px] font-medium"
+        style="border-color: var(--border-subtle); background-color: var(--bg-elevated); color: var(--text-primary);"
+      >
+        <span>{activeViewLabel}</span>
+        <ChevronDown
+          size={14}
+          style="transform: rotate({viewMenuOpen ? 180 : 0}deg); transition: transform var(--dur-press) var(--ease-out);"
+        />
+      </button>
 
-    <!-- Compact select on very narrow windows -->
-    <select
-      aria-label="Calendar view"
-      value={appStore.currentView}
-      onchange={(e) => appStore.setView(e.currentTarget.value as CalendarView)}
-      class="h-8 rounded-full border px-2 text-[12px] font-medium sm:hidden"
-      style="border-color: var(--border-subtle); background-color: var(--bg-elevated); color: var(--text-primary);"
-    >
-      {#each viewOptions as opt (opt.id)}
-        <option value={opt.id}>{opt.label()}</option>
-      {/each}
-    </select>
+      {#if viewMenuOpen}
+        <div
+          role="menu"
+          class="gm3-popover-surface absolute top-full right-0 z-50 mt-1.5 w-44 rounded-xl border p-1"
+          style="--transform-origin: top right; background-color: var(--bg-elevated); border-color: var(--border-subtle); box-shadow: var(--shadow-lg);"
+        >
+          {#each viewOptions as opt (opt.id)}
+            {@const active = appStore.currentView === opt.id}
+            <button
+              type="button"
+              role="menuitemradio"
+              aria-checked={active}
+              onclick={() => {
+                appStore.setView(opt.id);
+                viewMenuOpen = false;
+              }}
+              class="gm3-hover-surface flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-[13px]"
+              style={active
+                ? 'background-color: var(--accent-container); color: var(--on-accent-container); font-weight: 600;'
+                : 'color: var(--text-primary);'}
+            >
+              <span class="flex items-center gap-2">
+                <span class="flex h-4 w-4 items-center justify-center">
+                  {#if active}
+                    <Check size={13} />
+                  {/if}
+                </span>
+                <span>{opt.label()}</span>
+              </span>
+              <kbd class="text-[11px] opacity-70">{opt.keyHint}</kbd>
+            </button>
+          {/each}
+        </div>
+      {/if}
+    </div>
 
     <!-- Density Toggle -->
     <button

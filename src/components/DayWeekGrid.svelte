@@ -17,7 +17,9 @@
 
   interface Props {
     daysCount: 1 | 7;
-    onSelectEvent: (ev: EventInstance) => void;
+    selectedEventKey?: string | null;
+    onSelectEvent: (ev: EventInstance, anchorRect?: DOMRect) => void;
+    onContextEvent: (ev: EventInstance, x: number, y: number) => void;
     onSlotCreate: (start: Date, end: Date) => void;
     onRescheduleEvent: (
       ev: EventInstance,
@@ -27,7 +29,14 @@
     ) => void;
   }
 
-  let { daysCount, onSelectEvent, onSlotCreate, onRescheduleEvent }: Props = $props();
+  let {
+    daysCount,
+    selectedEventKey = null,
+    onSelectEvent,
+    onContextEvent,
+    onSlotCreate,
+    onRescheduleEvent,
+  }: Props = $props();
 
   const d = $derived(i18n.dict);
   const hourHeight = $derived(appStore.settings.density === 'compact' ? 44 : 60);
@@ -84,7 +93,8 @@
   onMount(() => {
     if (scrollEl) {
       const targetHour = Math.max(0, Math.min(16, new Date().getHours() - 2));
-      scrollEl.scrollTop = targetHour * hourHeight;
+      scrollEl.scrollTop =
+        appStore.gridScrollTop !== null ? appStore.gridScrollTop : targetHour * hourHeight;
     }
   });
 
@@ -230,7 +240,7 @@
       cleanup();
 
       if (!wasActivated) {
-        onSelectEvent(ev);
+        onSelectEvent(ev, cardEl.getBoundingClientRect());
         return;
       }
 
@@ -265,7 +275,7 @@
   }
 </script>
 
-<div class="gm3-view-stage flex h-full flex-col overflow-hidden select-none">
+<div class="flex h-full flex-col overflow-hidden select-none">
   <!-- Sticky Day Headers + All-Day Strip -->
   <div
     class="shrink-0 border-b"
@@ -334,10 +344,24 @@
                 )}
                 {@const leftPct = (span.startCol / days.length) * 100}
                 {@const widthPct = (span.spanCols / days.length) * 100}
+                {@const isActive = selectedEventKey === span.event.instanceKey}
                 <button
                   type="button"
-                  onclick={() => onSelectEvent(span.event)}
-                  class="gm3-pressable absolute flex h-[21px] items-center gap-1.5 overflow-hidden rounded-md px-2 text-left text-[11px] font-medium"
+                  data-event-card
+                  data-event-key={span.event.instanceKey}
+                  onclick={(e) =>
+                    onSelectEvent(
+                      span.event,
+                      (e.currentTarget as HTMLElement).getBoundingClientRect(),
+                    )}
+                  oncontextmenu={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    onContextEvent(span.event, e.clientX, e.clientY);
+                  }}
+                  class="gm3-pressable absolute flex h-[21px] items-center gap-1.5 overflow-hidden rounded-md px-2 text-left text-[11px] font-medium {isActive
+                    ? 'gm3-event-active'
+                    : ''}"
                   style="top: {span.row * 24}px; left: calc({leftPct}% + 2px); width: calc({widthPct}% - 4px); background-color: {pal.solidBg}; color: {pal.solidText};"
                 >
                   <span
@@ -391,7 +415,13 @@
   </div>
 
   <!-- Scrollable 24h Time Grid -->
-  <div bind:this={scrollEl} class="flex-1 overflow-y-auto overflow-x-hidden">
+  <div
+    bind:this={scrollEl}
+    onscroll={() => {
+      if (scrollEl) appStore.gridScrollTop = scrollEl.scrollTop;
+    }}
+    class="flex-1 overflow-y-auto overflow-x-hidden"
+  >
     <div class="relative flex" style="height: {totalGridHeight}px;">
       <!-- Hour Gutter -->
       <div
@@ -468,19 +498,29 @@
               {@const preview =
                 activeDragPreview?.key === ev.instanceKey ? activeDragPreview.label : null}
 
+              {@const isActive = selectedEventKey === ev.instanceKey}
+
               <div
                 data-event-card
+                data-event-key={ev.instanceKey}
                 role="button"
                 tabindex="0"
                 onpointerdown={(e) =>
                   startEventPointerInteraction(e, ev, colIdx, item.startMinutes)}
+                oncontextmenu={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  onContextEvent(ev, e.clientX, e.clientY);
+                }}
                 onkeydown={(e) => {
                   if (e.key === 'Enter' || e.key === ' ') {
                     e.preventDefault();
-                    onSelectEvent(ev);
+                    onSelectEvent(ev, (e.currentTarget as HTMLElement).getBoundingClientRect());
                   }
                 }}
-                class="gm3-event-interactive group absolute flex flex-col justify-between overflow-hidden rounded-[6px] border px-2 py-1 text-left cursor-pointer"
+                class="gm3-event-interactive group absolute flex flex-col justify-between overflow-hidden rounded-[6px] border px-2 py-1 text-left cursor-pointer {isActive
+                  ? 'gm3-event-active'
+                  : ''}"
                 style="
                   top: {item.topPct}%;
                   height: calc({item.heightPct}% - 2px);
