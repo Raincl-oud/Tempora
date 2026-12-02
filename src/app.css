@@ -170,7 +170,7 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  :root:not([data-motion-explicit="true"]) {
+  :root:not([data-motion-explicit="true"]):not([data-motion="off"]) {
     --dur-press: 0ms;
     --dur-popover: 110ms;
     --dur-modal: 110ms;

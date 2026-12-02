@@ -69,26 +69,44 @@ fn is_remote_newer_or_equal(remote_updated: &str, local_updated: &str) -> bool {
     }
 }
 
+fn calendar_metadata_matches(a: &CalendarRecord, b: &CalendarRecord) -> bool {
+    a.summary == b.summary
+        && a.description == b.description
+        && a.time_zone == b.time_zone
+        && a.color_id == b.color_id
+        && a.background_color == b.background_color
+        && a.foreground_color == b.foreground_color
+        && a.access_role == b.access_role
+        && a.is_primary == b.is_primary
+        && a.default_reminders == b.default_reminders
+        && a.etag == b.etag
+}
+
 pub fn upsert_remote_calendars_preserving_prefs(
     db: &Db,
     remote_cals: Vec<CalendarRecord>,
-) -> Result<(), AppError> {
+) -> Result<bool, AppError> {
     let existing_cals: HashMap<String, CalendarRecord> = db
         .list_calendars()?
         .into_iter()
         .map(|c| (c.id.clone(), c))
         .collect();
 
+    let mut changed = false;
     for mut rcal in remote_cals {
         if let Some(prev) = existing_cals.get(&rcal.id) {
             rcal.is_selected = prev.is_selected;
             rcal.all_day_default_reminders = prev.all_day_default_reminders.clone();
             rcal.sync_token = prev.sync_token.clone();
             rcal.has_sync_token = prev.has_sync_token;
+            if calendar_metadata_matches(prev, &rcal) {
+                continue;
+            }
         }
         db.upsert_calendar(&rcal)?;
+        changed = true;
     }
-    Ok(())
+    Ok(changed)
 }
 
 impl SyncEngine {
@@ -573,10 +591,9 @@ impl SyncEngine {
             .list_calendar_list(access_token)
             .await
             .map_err(api_error_to_app_error)?;
-        if !remote_cals.is_empty() {
+        if upsert_remote_calendars_preserving_prefs(&self.db, remote_cals)? {
             any_changed = true;
         }
-        upsert_remote_calendars_preserving_prefs(&self.db, remote_cals)?;
 
         // 2. Sync events ONLY for is_selected = true Google calendars (or specific lazy-synced calendar)
         let current_cals = self.db.list_calendars()?;
