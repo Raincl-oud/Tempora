@@ -130,7 +130,14 @@ where
         } else {
             inst.summary.trim().to_string()
         };
-        let subtitle = format_event_subtitle(inst, latest.reminder_minutes, local_tz, settings);
+        let subtitle = format_event_subtitle(
+            inst,
+            latest.reminder_minutes,
+            now,
+            is_catchup,
+            local_tz,
+            settings,
+        );
         let all_offsets_to_mark_fired = due_triggers.iter().map(|t| t.reminder_minutes).collect();
 
         due.push(DueReminderCandidate {
@@ -363,7 +370,7 @@ pub fn send_test_toast(app: &AppHandle, lang: Language) -> Result<(), AppError> 
                     if !chosen.summary.trim().is_empty() {
                         title = format!("{default_title}: {}", chosen.summary.trim());
                     }
-                    subtitle = format_event_subtitle(chosen, 10, local_tz, &settings);
+                    subtitle = format_event_subtitle(chosen, 10, now, false, local_tz, &settings);
                     meeting_url = chosen.meeting_url.clone();
                     meeting_provider = chosen.meeting_provider;
                     location = chosen.location.clone();
@@ -412,20 +419,26 @@ fn format_local_hhmm(dt: DateTime<Utc>, local_tz: Tz, time_format: TimeFormat) -
     }
 }
 
-fn format_event_subtitle(
+pub fn format_event_subtitle(
     inst: &EventInstance,
     reminder_minutes: u32,
+    now: DateTime<Utc>,
+    is_catchup: bool,
     local_tz: Tz,
     settings: &AppSettings,
 ) -> String {
     let s = strings_for(settings.language);
-    let prefix = if reminder_minutes == 0 {
-        s.toast_now.to_string()
-    } else {
-        s.toast_in_minutes_fmt
-            .replace("{n}", &reminder_minutes.to_string())
+    let default_prefix = || {
+        if reminder_minutes == 0 {
+            s.toast_now.to_string()
+        } else {
+            s.toast_in_minutes_fmt
+                .replace("{n}", &reminder_minutes.to_string())
+        }
     };
+
     if inst.is_all_day {
+        let prefix = default_prefix();
         if inst.location.trim().is_empty() {
             prefix
         } else {
@@ -435,10 +448,26 @@ fn format_event_subtitle(
         DateTime::parse_from_rfc3339(&inst.start_at),
         DateTime::parse_from_rfc3339(&inst.end_at),
     ) {
+        let st_utc = st.with_timezone(&Utc);
+        let en_utc = en.with_timezone(&Utc);
+        let prefix = if en_utc <= now {
+            s.toast_missed.to_string()
+        } else if st_utc <= now {
+            s.toast_in_progress.to_string()
+        } else if is_catchup {
+            let mins = ((st_utc - now).num_seconds().max(0) + 59) / 60;
+            if mins == 0 {
+                s.toast_now.to_string()
+            } else {
+                s.toast_in_minutes_fmt.replace("{n}", &mins.to_string())
+            }
+        } else {
+            default_prefix()
+        };
         let range = format!(
             "{} - {}",
-            format_local_hhmm(st.with_timezone(&Utc), local_tz, settings.time_format),
-            format_local_hhmm(en.with_timezone(&Utc), local_tz, settings.time_format),
+            format_local_hhmm(st_utc, local_tz, settings.time_format),
+            format_local_hhmm(en_utc, local_tz, settings.time_format),
         );
         if inst.location.trim().is_empty() {
             format!("{prefix} · {range}")
@@ -446,7 +475,7 @@ fn format_event_subtitle(
             format!("{prefix} · {range} · {}", inst.location.trim())
         }
     } else {
-        prefix
+        default_prefix()
     }
 }
 

@@ -47,6 +47,7 @@
     if (isTauriRuntime()) {
       void tauriEvents
         .onPopoverShown(({ animate }) => {
+          appStore.pendingFocus = null;
           animateEntrance = animate && appStore.settings.animationMode !== 'off';
           showSeq += 1;
           void appStore.refreshUpNext();
@@ -57,14 +58,20 @@
         });
     }
 
+    const onBlur = () => {
+      appStore.pendingFocus = null;
+    };
+    window.addEventListener('blur', onBlur);
+
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && isTauriRuntime()) {
         e.preventDefault();
+        appStore.pendingFocus = null;
         void ipc.closeCurrentWindow();
         return;
       }
 
-      // Type-to-Quick-Add (#10): printable key anywhere outside inputs focuses & types directly into quickInput
+      // Type-to-Quick-Add (#10): printable key anywhere outside inputs/focused buttons focuses & types directly into quickInput
       if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
         const active = document.activeElement as HTMLElement | null;
         const inEditable =
@@ -72,7 +79,10 @@
           active?.tagName === 'TEXTAREA' ||
           active?.tagName === 'SELECT' ||
           active?.isContentEditable;
-        if (!inEditable) {
+        const onInteractive =
+          e.key === ' ' &&
+          Boolean(active?.closest('button, a, select, summary, [role="button"]'));
+        if (!inEditable && !onInteractive) {
           e.preventDefault();
           quickInput += e.key;
           quickInputEl?.focus();
@@ -82,6 +92,7 @@
     window.addEventListener('keydown', onKeyDown);
 
     return () => {
+      window.removeEventListener('blur', onBlur);
       window.removeEventListener('keydown', onKeyDown);
       unlistenPopoverShown?.();
       cleanupStore?.();
@@ -194,6 +205,7 @@
 
   async function openInMain(ev?: EventInstance) {
     if (!isTauriRuntime()) return;
+    appStore.pendingFocus = null;
     await ipc.openWindow({
       window: 'main',
       focusEventId: ev?.eventId,
@@ -230,7 +242,10 @@
         </button>
         <button
           type="button"
-          onclick={() => isTauriRuntime() && ipc.closeCurrentWindow()}
+          onclick={() => {
+            appStore.pendingFocus = null;
+            if (isTauriRuntime()) void ipc.closeCurrentWindow();
+          }}
           aria-label={d.common.close}
           class="gm3-pressable gm3-hover-surface flex h-7 w-7 items-center justify-center rounded-full"
           style="color: var(--text-secondary);"

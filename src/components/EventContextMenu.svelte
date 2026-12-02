@@ -65,9 +65,10 @@
   data-event-context-menu
   role="menu"
   aria-label={event.summary || d.detail.title}
-  class="gm3-context-menu fixed left-0 top-0 z-50 w-44 rounded-xl border p-1"
+  class="gm3-context-menu fixed z-50 w-44 rounded-xl border p-1"
   style="
-    transform: translate3d({clampedPos.x}px, {clampedPos.y}px, 0);
+    left: {clampedPos.x}px;
+    top: {clampedPos.y}px;
     background-color: var(--bg-elevated);
     border-color: var(--border-subtle);
     box-shadow: var(--shadow-lg);

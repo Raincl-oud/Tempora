@@ -56,13 +56,25 @@
       ftsTasks = [];
       return;
     }
+    let cancelled = false;
     const timer = setTimeout(() => {
-      void ipc.searchFts({ query: q, limit: 8 }).then((res) => {
-        ftsEvents = res.events;
-        ftsTasks = res.tasks;
-      });
+      void ipc
+        .searchFts({ query: q, limit: 8 })
+        .then((res) => {
+          if (cancelled) return;
+          ftsEvents = res.events;
+          ftsTasks = res.tasks;
+        })
+        .catch(() => {
+          if (cancelled) return;
+          ftsEvents = [];
+          ftsTasks = [];
+        });
     }, 60);
-    return () => clearTimeout(timer);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
   });
 
   const dateJumpMatch = $derived(parseDateJump(query));

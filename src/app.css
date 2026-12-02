@@ -514,6 +514,10 @@ select {
   }
 }
 
+:root[data-motion="minimal"] .gm3-floating-preview {
+  transition: opacity var(--dur-popover) var(--ease-out);
+}
+
 :root[data-motion="minimal"] .gm3-context-menu {
   @starting-style {
     opacity: 0;
@@ -529,6 +533,9 @@ select {
   :root:not([data-motion-explicit="true"]) .gm3-left-sidebar-inner,
   :root:not([data-motion-explicit="true"]) .gm3-context-menu {
     transform: none !important;
+  }
+  :root:not([data-motion-explicit="true"]) .gm3-floating-preview {
+    transition: opacity var(--dur-popover) var(--ease-out);
   }
   :root:not([data-motion-explicit="true"]) .gm3-date-slide-next,
   :root:not([data-motion-explicit="true"]) .gm3-date-slide-prev {

@@ -114,6 +114,21 @@
 
     // Dismiss floating preview when clicking empty grid/sidebars (without blocking clicks on other event cards)
     let suppressedSlotDismiss = false;
+    let suppressResetTimer: ReturnType<typeof setTimeout> | null = null;
+    let suppressClickCleanup: (() => void) | null = null;
+
+    const resetSuppressedDismiss = () => {
+      suppressedSlotDismiss = false;
+      if (suppressResetTimer !== null) {
+        clearTimeout(suppressResetTimer);
+        suppressResetTimer = null;
+      }
+      if (suppressClickCleanup) {
+        suppressClickCleanup();
+        suppressClickCleanup = null;
+      }
+    };
+
     const onPointerDown = (e: PointerEvent) => {
       if (!previewEvent) return;
       const target = e.target as HTMLElement | null;
@@ -125,11 +140,15 @@
       ) {
         return;
       }
+      resetSuppressedDismiss();
       suppressedSlotDismiss = true;
       closePreview();
-      requestAnimationFrame(() => {
-        suppressedSlotDismiss = false;
-      });
+      const onCaptureClick = () => {
+        setTimeout(resetSuppressedDismiss, 0);
+      };
+      window.addEventListener('click', onCaptureClick, true);
+      suppressClickCleanup = () => window.removeEventListener('click', onCaptureClick, true);
+      suppressResetTimer = setTimeout(resetSuppressedDismiss, 350);
     };
     window.addEventListener('pointerdown', onPointerDown, true);
 
@@ -230,6 +249,8 @@
     slotDismissCheck = () => suppressedSlotDismiss;
 
     return () => {
+      resetSuppressedDismiss();
+      clearDetailCloseTimer();
       window.removeEventListener('resize', onResize);
       window.removeEventListener('pointerdown', onPointerDown, true);
       window.removeEventListener('keydown', onKeyDown);
@@ -238,6 +259,14 @@
   });
 
   let slotDismissCheck: () => boolean = () => false;
+  let detailCloseTimer: ReturnType<typeof setTimeout> | null = null;
+
+  function clearDetailCloseTimer() {
+    if (detailCloseTimer !== null) {
+      clearTimeout(detailCloseTimer);
+      detailCloseTimer = null;
+    }
+  }
 
   function toggleLeftSidebar() {
     void appStore.updateSettings({
@@ -252,6 +281,7 @@
   }
 
   async function openPreview(ev: EventInstance, anchorRect?: DOMRect) {
+    clearDetailCloseTimer();
     contextMenu = null;
     if (selectedEvent) {
       selectedEvent = null;
@@ -273,6 +303,7 @@
   }
 
   function openDetail(ev: EventInstance) {
+    clearDetailCloseTimer();
     closePreview();
     contextMenu = null;
     detailClosing = false;
@@ -281,12 +312,14 @@
 
   function closeDetail() {
     if (!selectedEvent) return;
+    clearDetailCloseTimer();
     if (appStore.settings.animationMode === 'off') {
       selectedEvent = null;
       return;
     }
     detailClosing = true;
-    setTimeout(() => {
+    detailCloseTimer = setTimeout(() => {
+      detailCloseTimer = null;
       selectedEvent = null;
       detailClosing = false;
     }, 220);
@@ -311,9 +344,11 @@
   }
 
   function openEditModal(ev: EventInstance) {
+    clearDetailCloseTimer();
     closePreview();
     contextMenu = null;
     selectedEvent = null;
+    detailClosing = false;
     editorExisting = ev;
     editorInitialStart = null;
     editorInitialEnd = null;
@@ -645,6 +680,8 @@
       initialEnd={editorInitialEnd}
       onClose={() => (editorOpen = false)}
       onSaved={(saved) => {
+        clearDetailCloseTimer();
+        detailClosing = false;
         editorOpen = false;
         selectedEvent = saved;
       }}

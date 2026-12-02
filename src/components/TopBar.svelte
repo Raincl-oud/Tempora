@@ -62,7 +62,7 @@
     const trimmed = headerDraft.trim().slice(0, 32);
     const nextVal = trimmed && trimmed !== d.appName ? trimmed : null;
     if (nextVal !== appStore.settings.headerTitle) {
-      void appStore.updateSettings({ headerTitle: nextVal });
+      void appStore.updateSettings({ headerTitle: nextVal ?? '' });
     }
   }
 

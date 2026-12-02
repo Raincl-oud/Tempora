@@ -588,10 +588,19 @@ impl Default for AppSettings {
     }
 }
 
+fn deserialize_double_option<'de, T, D>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+where
+    T: serde::Deserialize<'de>,
+    D: serde::Deserializer<'de>,
+{
+    serde::Deserialize::deserialize(deserializer).map(Some)
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppSettingsPatch {
-    pub header_title: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    pub header_title: Option<Option<String>>,
     pub language: Option<Language>,
     pub theme: Option<ThemeMode>,
     pub density: Option<DensityMode>,
@@ -613,12 +622,17 @@ pub struct AppSettingsPatch {
 
 impl AppSettings {
     pub fn apply_patch(&mut self, p: AppSettingsPatch) {
-        if let Some(v) = p.header_title {
-            let trimmed = v.trim();
-            self.header_title = if trimmed.is_empty() {
-                None
-            } else {
-                Some(trimmed.chars().take(32).collect())
+        if let Some(maybe_title) = p.header_title {
+            self.header_title = match maybe_title {
+                Some(v) => {
+                    let trimmed = v.trim();
+                    if trimmed.is_empty() {
+                        None
+                    } else {
+                        Some(trimmed.chars().take(32).collect())
+                    }
+                }
+                None => None,
             };
         }
         if let Some(v) = p.language { self.language = v; }

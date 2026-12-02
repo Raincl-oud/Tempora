@@ -214,13 +214,13 @@ fn show_popover_on_main(
         let _ = win.set_focus();
         POPOVER_VISIBLE.store(true, Ordering::SeqCst);
 
+        if let Some(state) = app.try_state::<AppState>() {
+            if let Ok(mut guard) = state.pending_focus.lock() {
+                *guard = focus.clone();
+            }
+        }
         let _ = app.emit("gcal://popover-shown", PopoverShownPayload { animate });
         if let Some(payload) = focus {
-            if let Some(state) = app.try_state::<AppState>() {
-                if let Ok(mut guard) = state.pending_focus.lock() {
-                    *guard = Some(payload.clone());
-                }
-            }
             let _ = app.emit("gcal://toast-focus", &payload);
         }
         return Ok(());

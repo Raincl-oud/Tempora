@@ -3,7 +3,7 @@ use std::collections::{HashMap, HashSet};
 use chrono::{TimeZone, Utc};
 use chrono_tz::Asia::Jakarta;
 use gcalender_lib::desktop::next_event::compute_taskbar_model;
-use gcalender_lib::desktop::scheduler::select_due_reminders;
+use gcalender_lib::desktop::scheduler::{format_event_subtitle, select_due_reminders};
 use gcalender_lib::desktop::toast_xml::{
     build_event_toast_xml, build_event_toast_xml_for_record, build_tasks_digest_toast_xml,
     escape_xml, parse_toast_uri, resolve_toast_primary_action,
@@ -702,6 +702,8 @@ fn catchup_reminders_fire_missed_today_once_dedup_multi_offsets_and_ignore_yeste
     assert_eq!(due[0].event_id, "evt_today_past");
     assert_eq!(due[0].reminder_minutes, 10);
     assert_eq!(due[0].all_offsets_to_mark_fired, vec![60, 10]);
+    assert!(due[0].subtitle.starts_with("Missed · 09:00 - 10:00"));
+    assert!(!due[0].subtitle.contains("In 10 min"));
 
     for off in &due[0].all_offsets_to_mark_fired {
         fired_set.insert((due[0].event_id.clone(), due[0].instance_start.clone(), *off));
@@ -732,4 +734,76 @@ fn catchup_reminders_fire_missed_today_once_dedup_multi_offsets_and_ignore_yeste
         |_, _, _| false,
     );
     assert!(due_normal.is_empty());
+}
+
+#[test]
+fn catchup_toast_subtitle_reflects_missed_in_progress_and_remaining_minutes() {
+    // Now = 2026-12-02 10:00 WIB == 03:00 UTC
+    let now = Utc.with_ymd_and_hms(2026, 12, 2, 3, 0, 0).unwrap();
+
+    let mut settings_en = AppSettings::default();
+    settings_en.language = Language::En;
+    let mut settings_id = AppSettings::default();
+    settings_id.language = Language::Id;
+
+    // Ended earlier today (08:00-09:00 WIB == 01:00-02:00 UTC)
+    let ended = timed_instance(
+        "evt_ended",
+        "Early Standup",
+        "2026-12-02T01:00:00Z",
+        "2026-12-02T02:00:00Z",
+        "#1A73E8",
+    );
+    let sub_ended_en = format_event_subtitle(&ended, 10, now, true, Jakarta, &settings_en);
+    let sub_ended_id = format_event_subtitle(&ended, 10, now, true, Jakarta, &settings_id);
+    assert_eq!(sub_ended_en, "Missed · 08:00 - 09:00");
+    assert!(!sub_ended_en.contains("In 10 min"));
+    assert_eq!(sub_ended_id, "Terlewat · 08:00 - 09:00");
+
+    // In progress now (09:30-10:30 WIB == 02:30-03:30 UTC)
+    let live = timed_instance(
+        "evt_live",
+        "Design Review",
+        "2026-12-02T02:30:00Z",
+        "2026-12-02T03:30:00Z",
+        "#1A73E8",
+    );
+    assert_eq!(
+        format_event_subtitle(&live, 15, now, true, Jakarta, &settings_en),
+        "In progress · 09:30 - 10:30"
+    );
+    assert_eq!(
+        format_event_subtitle(&live, 15, now, true, Jakarta, &settings_id),
+        "Sedang berlangsung · 09:30 - 10:30"
+    );
+
+    // Upcoming in 12m (10:12-11:00 WIB == 03:12-04:00 UTC), catching up a 60m reminder trigger
+    let upcoming = timed_instance(
+        "evt_soon",
+        "Demo",
+        "2026-12-02T03:12:00Z",
+        "2026-12-02T04:00:00Z",
+        "#1A73E8",
+    );
+    assert_eq!(
+        format_event_subtitle(&upcoming, 60, now, true, Jakarta, &settings_en),
+        "In 12 minutes · 10:12 - 11:00"
+    );
+    assert_eq!(
+        format_event_subtitle(&upcoming, 60, now, true, Jakarta, &settings_id),
+        "12 menit lagi · 10:12 - 11:00"
+    );
+
+    // Normal 0m trigger just before start (10:00:05 WIB == 03:00:05 UTC)
+    let starting_now = timed_instance(
+        "evt_now",
+        "Now",
+        "2026-12-02T03:00:05Z",
+        "2026-12-02T04:00:00Z",
+        "#1A73E8",
+    );
+    assert_eq!(
+        format_event_subtitle(&starting_now, 0, now, false, Jakarta, &settings_en),
+        "Starting now · 10:00 - 11:00"
+    );
 }

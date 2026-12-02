@@ -1663,6 +1663,38 @@ async fn verifier_regression_8digit_exdate_demo_wiped_suppression_migrate_no_tas
     assert_eq!(err.code, AppErrorCode::Auth);
 }
 
+#[test]
+fn app_settings_patch_clears_header_title_on_explicit_null_and_empty_but_preserves_on_omit() {
+    use gcalender_lib::models::{AppSettings, AppSettingsPatch};
+
+    let mut settings = AppSettings::default();
+    assert_eq!(settings.header_title, None);
+
+    let patch_set: AppSettingsPatch =
+        serde_json::from_str(r#"{"headerTitle":"  Tim Kerja Kami  "}"#).unwrap();
+    settings.apply_patch(patch_set);
+    assert_eq!(settings.header_title.as_deref(), Some("Tim Kerja Kami"));
+
+    let patch_omit: AppSettingsPatch = serde_json::from_str(r#"{"snoozeMinutes":15}"#).unwrap();
+    settings.apply_patch(patch_omit);
+    assert_eq!(settings.header_title.as_deref(), Some("Tim Kerja Kami"));
+    assert_eq!(settings.snooze_minutes, 15);
+
+    let patch_null: AppSettingsPatch = serde_json::from_str(r#"{"headerTitle":null}"#).unwrap();
+    settings.apply_patch(patch_null);
+    assert_eq!(settings.header_title, None);
+
+    let long_name = "A".repeat(40);
+    let patch_long: AppSettingsPatch =
+        serde_json::from_str(&format!(r#"{{"headerTitle":"{long_name}"}}"#)).unwrap();
+    settings.apply_patch(patch_long);
+    assert_eq!(settings.header_title.as_ref().map(|s| s.chars().count()), Some(32));
+
+    let patch_empty: AppSettingsPatch = serde_json::from_str(r#"{"headerTitle":"   "}"#).unwrap();
+    settings.apply_patch(patch_empty);
+    assert_eq!(settings.header_title, None);
+}
+
 
 
 
