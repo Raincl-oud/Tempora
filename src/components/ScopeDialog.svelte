@@ -4,14 +4,25 @@
 
   interface Props {
     mode: 'edit' | 'delete';
+    allowThisAndFollowing?: boolean;
     onSelect: (scope: EditScope) => void;
     onCancel: () => void;
   }
 
-  let { mode, onSelect, onCancel }: Props = $props();
+  let { mode, allowThisAndFollowing = true, onSelect, onCancel }: Props = $props();
 
   const d = $derived(i18n.dict);
   let chosen = $state<EditScope>('single');
+
+  const options = $derived(
+    [
+      { id: 'single' as EditScope, label: d.scope.single },
+      ...(allowThisAndFollowing
+        ? [{ id: 'this_and_following' as EditScope, label: d.scope.thisAndFollowing }]
+        : []),
+      { id: 'all' as EditScope, label: d.scope.all },
+    ],
+  );
 </script>
 
 <div
@@ -34,11 +45,7 @@
     </h2>
 
     <div class="mt-4 space-y-2.5 text-[13px]">
-      {#each [
-        { id: 'single' as EditScope, label: d.scope.single },
-        { id: 'this_and_following' as EditScope, label: d.scope.thisAndFollowing },
-        { id: 'all' as EditScope, label: d.scope.all },
-      ] as opt (opt.id)}
+      {#each options as opt (opt.id)}
         <label
           class="gm3-hover-surface flex cursor-pointer items-center gap-3 rounded-xl px-2.5 py-2"
         >

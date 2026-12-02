@@ -57,6 +57,11 @@ fn check_edit_permission(ev: &EventRecord, input: &UpdateEventInput) -> Result<(
     if ev.is_organizer || ev.guests_can_modify {
         return Ok(());
     }
+    if input.scope == EditScope::ThisAndFollowing {
+        return Err(AppError::forbidden(
+            "Only organizer can split recurring series",
+        ));
+    }
     let touches_schedule = input.calendar_id.is_some()
         || input.summary.is_some()
         || input.description.is_some()
@@ -119,20 +124,39 @@ fn apply_update_fields(ev: &mut EventRecord, input: &UpdateEventInput, now_iso: 
     }
     if let Some(use_def) = input.use_default_reminders {
         ev.use_default_reminders = use_def;
+        if use_def && input.reminders_overrides.is_none() {
+            ev.reminders_overrides.clear();
+        }
     }
     if let Some(overrides) = &input.reminders_overrides {
         ev.reminders_overrides = validate_reminders(overrides)?;
     }
     if let Some(attendees) = &input.attendees {
+        let prev = std::mem::take(&mut ev.attendees);
         ev.attendees = attendees
             .iter()
-            .map(|a| Attendee {
-                email: a.email.clone(),
-                display_name: a.display_name.clone(),
-                response_status: RsvpStatus::NeedsAction,
-                organizer: false,
-                is_self: false,
-                optional: a.optional.unwrap_or(false),
+            .map(|a| {
+                let existing = prev
+                    .iter()
+                    .find(|old| old.email.eq_ignore_ascii_case(&a.email));
+                match existing {
+                    Some(old) => Attendee {
+                        email: old.email.clone(),
+                        display_name: a.display_name.clone().or_else(|| old.display_name.clone()),
+                        response_status: old.response_status,
+                        organizer: old.organizer,
+                        is_self: old.is_self,
+                        optional: a.optional.unwrap_or(old.optional),
+                    },
+                    None => Attendee {
+                        email: a.email.clone(),
+                        display_name: a.display_name.clone(),
+                        response_status: RsvpStatus::NeedsAction,
+                        organizer: false,
+                        is_self: false,
+                        optional: a.optional.unwrap_or(false),
+                    },
+                }
             })
             .collect();
     }
@@ -277,6 +301,27 @@ fn adjust_rrule_count_after_split(master: &EventRecord, split_start: &str) -> Op
     Some(parts.join(";"))
 }
 
+fn compute_shifted_occurrence_end(master: &EventRecord, orig_key: &str) -> String {
+    if master.is_all_day {
+        if let (Ok(ms), Ok(me), Ok(os)) = (
+            NaiveDate::parse_from_str(master.start_at.get(..10).unwrap_or(&master.start_at), "%Y-%m-%d"),
+            NaiveDate::parse_from_str(master.end_at.get(..10).unwrap_or(&master.end_at), "%Y-%m-%d"),
+            NaiveDate::parse_from_str(orig_key.get(..10).unwrap_or(orig_key), "%Y-%m-%d"),
+        ) {
+            let span = (me - ms).num_days().max(1);
+            return (os + Duration::days(span)).format("%Y-%m-%d").to_string();
+        }
+    } else if let (Some(ms), Some(me), Some(os)) = (
+        parse_rfc3339_utc(&master.start_at),
+        parse_rfc3339_utc(&master.end_at),
+        parse_rfc3339_utc(orig_key),
+    ) {
+        let dur = (me - ms).max(Duration::minutes(0));
+        return (os + dur).format("%Y-%m-%dT%H:%M:%SZ").to_string();
+    }
+    master.end_at.clone()
+}
+
 fn event_to_sync_payload(ev: &EventRecord) -> String {
     json!({
         "calendarId": ev.calendar_id,
@@ -317,17 +362,12 @@ pub fn plan_event_update(
             let mut queue_ops = Vec::new();
             if master.provenance == Provenance::Google {
                 let txn_group_id = Uuid::new_v4().to_string();
-                let action = if master.id.starts_with("local_") {
-                    SyncQueueAction::Create
-                } else {
-                    SyncQueueAction::Patch
-                };
                 queue_ops.push(NewSyncQueueOp {
                     txn_group_id,
                     step_index: 0,
                     entity_type: SyncQueueEntity::Event,
                     entity_id: master.id.clone(),
-                    action,
+                    action: SyncQueueAction::Patch,
                     payload_json: event_to_sync_payload(&master),
                 });
             }
@@ -417,14 +457,8 @@ pub fn plan_event_update(
             if input.start_at.is_none() {
                 exc.start_at = orig_key.clone();
             }
-            if input.end_at.is_none() && !target.is_all_day {
-                if let (Some(ms), Some(me), Some(os)) = (
-                    parse_rfc3339_utc(&target.start_at),
-                    parse_rfc3339_utc(&target.end_at),
-                    parse_rfc3339_utc(&orig_key),
-                ) {
-                    exc.end_at = (os + (me - ms)).format("%Y-%m-%dT%H:%M:%SZ").to_string();
-                }
+            if input.end_at.is_none() {
+                exc.end_at = compute_shifted_occurrence_end(target, &orig_key);
             }
 
             apply_update_fields(&mut exc, input, now_iso)?;
@@ -873,7 +907,8 @@ pub fn plan_event_rsvp(
         exc.rdate.clear();
         exc.recurring_event_id = Some(target.id.clone());
         exc.original_start_time = Some(orig_key.clone());
-        exc.start_at = orig_key;
+        exc.start_at = orig_key.clone();
+        exc.end_at = compute_shifted_occurrence_end(target, &orig_key);
         exc
     } else {
         target.clone()

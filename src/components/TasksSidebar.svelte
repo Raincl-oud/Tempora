@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { onDestroy } from 'svelte';
   import { Calendar, ChevronDown, ListTodo, Plus, Trash2, X } from 'lucide-svelte';
   import { appStore } from '../lib/stores/app.svelte';
   import { fmt, i18n, toLocalYmd } from '../lib/i18n.svelte';
@@ -19,13 +20,52 @@
   let editTitle = $state('');
   let editNotes = $state('');
   let editDueDate = $state('');
+  let completingIds = $state<Set<string>>(new Set());
+  const completeTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
+  onDestroy(() => {
+    for (const timer of completeTimers.values()) {
+      clearTimeout(timer);
+    }
+    completeTimers.clear();
+  });
 
   const openTasks = $derived(
-    appStore.tasks.filter((t) => t.status === 'needsAction'),
+    appStore.tasks.filter((t) => t.status === 'needsAction' || completingIds.has(t.id)),
   );
   const completedTasks = $derived(
-    appStore.tasks.filter((t) => t.status === 'completed'),
+    appStore.tasks.filter((t) => t.status === 'completed' && !completingIds.has(t.id)),
   );
+
+  function handleCompleteClick(task: TaskRecord) {
+    if (completingIds.has(task.id)) {
+      const existingTimer = completeTimers.get(task.id);
+      if (existingTimer) {
+        clearTimeout(existingTimer);
+        completeTimers.delete(task.id);
+      }
+      const next = new Set(completingIds);
+      next.delete(task.id);
+      completingIds = next;
+      void appStore.toggleTask(task.id, false);
+      return;
+    }
+
+    const durMs = appStore.settings.animationMode === 'off' ? 0 : 180;
+    if (durMs > 0) {
+      const next = new Set(completingIds);
+      next.add(task.id);
+      completingIds = next;
+      const timer = setTimeout(() => {
+        completeTimers.delete(task.id);
+        const after = new Set(completingIds);
+        after.delete(task.id);
+        completingIds = after;
+      }, durMs);
+      completeTimers.set(task.id, timer);
+    }
+    void appStore.toggleTask(task.id, true);
+  }
 
   const todayYmd = $derived(toLocalYmd(new Date(appStore.nowMs)));
 
@@ -201,15 +241,18 @@
               </div>
             </div>
           {:else}
+            {@const isChecking = completingIds.has(task.id)}
             <div
               class="gm3-hover-surface group flex items-start gap-2 rounded-xl px-2 py-2"
             >
               <button
                 type="button"
-                onclick={() => appStore.toggleTask(task.id, true)}
+                onclick={() => handleCompleteClick(task)}
                 aria-label={d.tasks.markComplete}
                 class="mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-full border"
-                style="border-color: var(--text-muted);"
+                style={isChecking
+                  ? 'background-color: var(--accent); border-color: var(--accent); color: var(--on-accent);'
+                  : 'border-color: var(--text-muted);'}
               >
                 <svg viewBox="0 0 16 16" class="h-3 w-3" fill="none">
                   <path
@@ -219,7 +262,7 @@
                     stroke-linecap="round"
                     stroke-linejoin="round"
                     class="task-check-path"
-                    data-checked="false"
+                    data-checked={isChecking ? 'true' : 'false'}
                   />
                 </svg>
               </button>
@@ -229,7 +272,10 @@
                 onclick={() => startEdit(task)}
                 class="min-w-0 flex-1 text-left"
               >
-                <div class="text-[13px] leading-snug" style="color: var(--text-primary);">
+                <div
+                  class="text-[13px] leading-snug {isChecking ? 'line-through opacity-60' : ''}"
+                  style="color: var(--text-primary);"
+                >
                   {task.title}
                 </div>
                 {#if task.notes}

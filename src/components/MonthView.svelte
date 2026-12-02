@@ -176,7 +176,7 @@
         {#if overflowDayYmd === ymd}
           <div
             class="gm3-popover-surface absolute inset-x-1 top-8 z-30 max-h-56 space-y-1 overflow-y-auto rounded-xl border p-2"
-            style="background-color: var(--bg-elevated); border-color: var(--border-subtle); box-shadow: var(--shadow-lg);"
+            style="--transform-origin: top center; background-color: var(--bg-elevated); border-color: var(--border-subtle); box-shadow: var(--shadow-lg);"
           >
             <div class="mb-1 flex items-center justify-between text-[11px] font-semibold">
               <span>{day.getDate()} {d.months.short[day.getMonth()]}</span>

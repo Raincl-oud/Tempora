@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from 'svelte';
   import {
     Bell,
     Calendar,
@@ -69,8 +70,12 @@
   let rrule = $state<string | null>(null);
   let location = $state('');
   let description = $state('');
+  interface EditorAttendee extends AttendeeInput {
+    isOrganizer?: boolean;
+  }
+
   let createMeet = $state(false);
-  let attendees = $state<AttendeeInput[]>([]);
+  let attendees = $state<EditorAttendee[]>([]);
   let attendeeInput = $state('');
   let sendUpdates = $state<SendUpdates>('all');
   let useDefaultReminders = $state(true);
@@ -80,61 +85,68 @@
   let saving = $state(false);
   let showScopeDialog = $state(false);
 
+  let initializedForKey: string | null = null;
+
   $effect(() => {
-    if (existing) {
-      summary = existing.summary;
-      calendarId = existing.calendarId;
-      isAllDay = existing.isAllDay;
-      if (existing.isAllDay) {
-        startDate = existing.startAt.slice(0, 10);
-        const endEx = existing.endAt.slice(0, 10);
-        endDate = addDaysYmd(endEx, -1);
-        if (endDate < startDate) endDate = startDate;
-        startTime = '09:00';
-        endTime = '10:00';
+    const key = existing ? existing.instanceKey : '__new__';
+    if (initializedForKey === key) return;
+    initializedForKey = key;
+
+    untrack(() => {
+      if (existing) {
+        summary = existing.summary;
+        calendarId = existing.calendarId;
+        isAllDay = existing.isAllDay;
+        if (existing.isAllDay) {
+          startDate = existing.startAt.slice(0, 10);
+          const endEx = existing.endAt.slice(0, 10);
+          endDate = addDaysYmd(endEx, -1);
+          if (endDate < startDate) endDate = startDate;
+          startTime = '09:00';
+          endTime = '10:00';
+        } else {
+          const s = new Date(existing.startAt);
+          const e = new Date(existing.endAt);
+          startDate = toLocalYmd(s);
+          startTime = `${pad2(s.getHours())}:${pad2(s.getMinutes())}`;
+          endDate = toLocalYmd(e);
+          endTime = `${pad2(e.getHours())}:${pad2(e.getMinutes())}`;
+        }
+        colorId = existing.colorId;
+        rrule = existing.rrule;
+        location = existing.location;
+        description = existing.description;
+        createMeet = existing.pendingMeet;
+        attendees = existing.attendees.map((a) => ({
+          email: a.email,
+          displayName: a.displayName,
+          optional: a.optional,
+          isOrganizer: a.organizer,
+        }));
+        sendUpdates = existing.pendingSendUpdates ?? 'all';
+        useDefaultReminders = existing.useDefaultReminders;
+        remindersOverrides = [...existing.remindersOverrides];
       } else {
-        const s = new Date(existing.startAt);
-        const e = new Date(existing.endAt);
+        const s = initialStart ?? new Date(new Date().setMinutes(0, 0, 0) + 3600_000);
+        const e = initialEnd ?? new Date(s.getTime() + 3600_000);
+        summary = '';
+        calendarId = appStore.primaryCalendar?.id ?? appStore.calendars[0]?.id ?? '';
+        isAllDay = false;
         startDate = toLocalYmd(s);
         startTime = `${pad2(s.getHours())}:${pad2(s.getMinutes())}`;
         endDate = toLocalYmd(e);
         endTime = `${pad2(e.getHours())}:${pad2(e.getMinutes())}`;
+        colorId = null;
+        rrule = null;
+        location = '';
+        description = '';
+        createMeet = false;
+        attendees = [];
+        sendUpdates = 'all';
+        useDefaultReminders = true;
+        remindersOverrides = [];
       }
-      colorId = existing.colorId;
-      rrule = existing.rrule;
-      location = existing.location;
-      description = existing.description;
-      createMeet = existing.pendingMeet;
-      attendees = existing.attendees
-        .filter((a) => !a.organizer)
-        .map((a) => ({
-          email: a.email,
-          displayName: a.displayName,
-          optional: a.optional,
-        }));
-      sendUpdates = existing.pendingSendUpdates ?? 'all';
-      useDefaultReminders = existing.useDefaultReminders;
-      remindersOverrides = [...existing.remindersOverrides];
-    } else {
-      const s = initialStart ?? new Date(new Date().setMinutes(0, 0, 0) + 3600_000);
-      const e = initialEnd ?? new Date(s.getTime() + 3600_000);
-      summary = '';
-      calendarId = appStore.primaryCalendar?.id ?? appStore.calendars[0]?.id ?? '';
-      isAllDay = false;
-      startDate = toLocalYmd(s);
-      startTime = `${pad2(s.getHours())}:${pad2(s.getMinutes())}`;
-      endDate = toLocalYmd(e);
-      endTime = `${pad2(e.getHours())}:${pad2(e.getMinutes())}`;
-      colorId = null;
-      rrule = null;
-      location = '';
-      description = '';
-      createMeet = false;
-      attendees = [];
-      sendUpdates = 'all';
-      useDefaultReminders = true;
-      remindersOverrides = [];
-    }
+    });
   });
 
   const selectedCalendar = $derived(
@@ -202,6 +214,11 @@
     }
 
     saving = true;
+    const attendeePayload: AttendeeInput[] = attendees.map((a) => ({
+      email: a.email,
+      displayName: a.displayName,
+      optional: a.optional,
+    }));
     try {
       if (!existing) {
         const created = await appStore.createEvent({
@@ -217,10 +234,10 @@
           colorId,
           rrule,
           useDefaultReminders,
-          remindersOverrides: useDefaultReminders ? undefined : remindersOverrides,
-          attendees: attendees.length > 0 ? attendees : undefined,
+          remindersOverrides: useDefaultReminders ? [] : remindersOverrides,
+          attendees: attendeePayload.length > 0 ? attendeePayload : undefined,
           createMeet,
-          sendUpdates: attendees.length > 0 ? sendUpdates : undefined,
+          sendUpdates: attendeePayload.length > 0 ? sendUpdates : undefined,
         });
         if (created) onSaved(created);
       } else if (!canEditSchedule) {
@@ -231,7 +248,7 @@
           colorId,
           clearColorId: colorId === null && existing.colorId !== null,
           useDefaultReminders,
-          remindersOverrides: useDefaultReminders ? undefined : remindersOverrides,
+          remindersOverrides: useDefaultReminders ? [] : remindersOverrides,
         });
         if (updated) onSaved(updated);
       } else {
@@ -253,10 +270,10 @@
           rrule,
           clearRrule: rrule === null && existing.rrule !== null,
           useDefaultReminders,
-          remindersOverrides: useDefaultReminders ? undefined : remindersOverrides,
-          attendees,
+          remindersOverrides: useDefaultReminders ? [] : remindersOverrides,
+          attendees: attendeePayload,
           createMeet,
-          sendUpdates: attendees.length > 0 ? sendUpdates : undefined,
+          sendUpdates: attendeePayload.length > 0 ? sendUpdates : undefined,
         });
         if (updated) onSaved(updated);
       }
@@ -593,7 +610,11 @@
                 style="background-color: var(--bg-elevated); border-color: var(--border-subtle); color: var(--text-primary);"
               >
                 <span>{att.displayName || att.email}</span>
-                {#if canEditSchedule}
+                {#if att.isOrganizer}
+                  <span class="text-[10px] font-medium" style="color: var(--text-muted);">
+                    · {d.detail.organizer}
+                  </span>
+                {:else if canEditSchedule}
                   <button
                     type="button"
                     onclick={() => removeAttendee(att.email)}
@@ -728,6 +749,7 @@
 {#if showScopeDialog}
   <ScopeDialog
     mode="edit"
+    allowThisAndFollowing={canEditSchedule}
     onSelect={(scope) => {
       showScopeDialog = false;
       void commitSave(scope);

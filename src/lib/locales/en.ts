@@ -109,6 +109,7 @@ export const enLocale: LocaleDictionary = {
     usingCalendarDefault: 'Using calendar default',
     attendees: 'Attendees',
     organizer: 'Organizer',
+    selfSuffix: '(You)',
     rsvpPrompt: 'Going?',
     rsvpYes: 'Yes',
     rsvpMaybe: 'Maybe',

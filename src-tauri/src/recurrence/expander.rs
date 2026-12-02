@@ -4,7 +4,7 @@ use chrono::{DateTime, Duration, LocalResult, NaiveDate, NaiveDateTime, NaiveTim
 use chrono_tz::Tz;
 use rrule::RRuleSet;
 
-use crate::models::{CalendarRecord, EventInstance, EventRecord, EventStatus};
+use crate::models::{AccessRole, CalendarRecord, EventInstance, EventRecord, EventStatus};
 use crate::recurrence::meeting_url::extract_meeting_url;
 use crate::recurrence::reminders::resolve_effective_reminders;
 
@@ -72,7 +72,10 @@ pub fn build_event_instance(
         organizer_display_name: ev.organizer_display_name.clone(),
         is_organizer: ev.is_organizer,
         guests_can_modify: ev.guests_can_modify,
-        can_edit_schedule: ev.is_organizer || ev.guests_can_modify,
+        can_edit_schedule: (ev.is_organizer || ev.guests_can_modify)
+            && cal.map_or(true, |c| {
+                !matches!(c.access_role, AccessRole::Reader | AccessRole::FreeBusyReader)
+            }),
         self_rsvp: ev.self_rsvp,
         attendees: ev.attendees.clone(),
         meeting_url,
@@ -128,6 +131,11 @@ fn parse_ex_or_rdate(raw: &str, default_tz: Tz) -> Option<DateTime<rrule::Tz>> {
         return Some(dt.with_timezone(&rrule::Tz::from(default_tz)));
     }
     let clean = raw.trim();
+    if clean.len() == 8 && clean.chars().all(|c| c.is_ascii_digit()) {
+        let date = NaiveDate::parse_from_str(clean, "%Y%m%d").ok()?;
+        let dt = date.and_hms_opt(0, 0, 0)?.and_utc();
+        return Some(dt.with_timezone(&rrule::Tz::from(default_tz)));
+    }
     if clean.len() == 10 {
         let date = NaiveDate::parse_from_str(clean, "%Y-%m-%d").ok()?;
         let dt = date.and_hms_opt(0, 0, 0)?.and_utc();

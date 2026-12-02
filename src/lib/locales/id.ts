@@ -107,6 +107,7 @@ export const idLocale = {
     usingCalendarDefault: 'Menggunakan default kalender',
     attendees: 'Peserta',
     organizer: 'Penyelenggara',
+    selfSuffix: '(Anda)',
     rsvpPrompt: 'Apakah Anda hadir?',
     rsvpYes: 'Ya',
     rsvpMaybe: 'Mungkin',

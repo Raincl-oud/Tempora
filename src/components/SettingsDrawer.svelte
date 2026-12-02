@@ -227,7 +227,7 @@
         <select
           value={appStore.settings.animationMode}
           onchange={(e) =>
-            appStore.updateSettings({ animationMode: e.currentTarget.value as AnimationMode })}
+            appStore.setExplicitAnimationMode(e.currentTarget.value as AnimationMode)}
           class="h-9 w-full rounded-lg border px-2.5 text-[13px]"
           style="background-color: var(--bg-surface); border-color: var(--border-subtle); color: var(--text-primary);"
         >

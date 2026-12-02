@@ -8,7 +8,7 @@ use uuid::Uuid;
 use crate::db::{sanitize_fts_query, Db};
 use crate::models::{
     AccessRole, AppError, AppSettings, Attendee, CalendarRecord, ConflictEntityType,
-    ConflictStatus, EventRecord, EventStatus, FtsSearchResult, Provenance,
+    ConflictStatus, EventRecord, EventStatus, FtsSearchResult, MigrationResultDto, Provenance,
     ReminderRule, RsvpStatus, SendUpdates, SnoozedReminderRecord, SyncConflictDto, TaskListRecord,
     TaskRecord, TaskStatus,
 };
@@ -137,7 +137,7 @@ pub struct SyncQueueOp {
 }
 
 fn now_utc_iso() -> String {
-    Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string()
+    Utc::now().format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string()
 }
 
 fn map_calendar_row(row: &Row<'_>) -> rusqlite::Result<CalendarRecord> {
@@ -833,41 +833,50 @@ impl Db {
 
     pub fn upsert_task(&self, task: &TaskRecord) -> Result<(), AppError> {
         let conn = self.lock_conn()?;
-        conn.execute(
-            "INSERT INTO tasks (
-                id, task_list_id, title, notes, due_date, status, completed_at,
-                position, parent_task_id, etag, provenance, updated_at, deleted_at
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
-             ON CONFLICT(id) DO UPDATE SET
-                task_list_id = excluded.task_list_id,
-                title = excluded.title,
-                notes = excluded.notes,
-                due_date = excluded.due_date,
-                status = excluded.status,
-                completed_at = excluded.completed_at,
-                position = excluded.position,
-                parent_task_id = excluded.parent_task_id,
-                etag = excluded.etag,
-                provenance = excluded.provenance,
-                updated_at = excluded.updated_at,
-                deleted_at = excluded.deleted_at",
-            params![
-                task.id,
-                task.task_list_id,
-                task.title,
-                task.notes,
-                task.due_date,
-                task.status.as_str(),
-                task.completed_at,
-                task.position,
-                task.parent_task_id,
-                task.etag,
-                task.provenance.as_str(),
-                task.updated_at,
-                task.deleted_at,
-            ],
-        )?;
-        Ok(())
+        upsert_task_conn(&conn, task)
+    }
+
+    pub fn migrate_local_atomically(
+        &self,
+        target_cal_id: Option<&str>,
+        target_tl_id: Option<&str>,
+        events: &[EventRecord],
+        tasks: &[TaskRecord],
+        queue_ops: &[NewSyncQueueOp],
+    ) -> Result<MigrationResultDto, AppError> {
+        let mut conn = self.lock_conn()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let now = now_utc_iso();
+
+        if !events.is_empty() && target_cal_id.is_none() {
+            return Err(AppError::not_found(
+                "No connected Google calendar found for migration",
+            ));
+        }
+        if !tasks.is_empty() && target_tl_id.is_none() {
+            return Err(AppError::not_found(
+                "No connected Google task list found for migration",
+            ));
+        }
+
+        for ev in events {
+            upsert_event_conn(&tx, ev)?;
+        }
+        for task in tasks {
+            upsert_task_conn(&tx, task)?;
+        }
+        for op in queue_ops {
+            insert_sync_op_conn(&tx, op, &now)?;
+        }
+
+        tx.execute("DELETE FROM calendars WHERE provenance = 'local'", [])?;
+        tx.execute("DELETE FROM task_lists WHERE provenance = 'local'", [])?;
+        tx.commit()?;
+
+        Ok(MigrationResultDto {
+            migrated_events: events.len(),
+            migrated_tasks: tasks.len(),
+        })
     }
 
     pub fn soft_delete_task(&self, task_id: &str, deleted_at: &str) -> Result<(), AppError> {
@@ -937,7 +946,13 @@ impl Db {
         let mut stmt = conn.prepare(
             "SELECT * FROM sync_queue
              WHERE status IN ('pending', 'failed', 'in_flight')
-             ORDER BY created_at ASC, txn_group_id ASC, step_index ASC",
+               AND txn_group_id NOT IN (
+                   SELECT txn_group_id FROM sync_queue WHERE status = 'blocked'
+               )
+             ORDER BY (
+                 SELECT MIN(sq2.rowid) FROM sync_queue sq2
+                 WHERE sq2.txn_group_id = sync_queue.txn_group_id
+             ) ASC, step_index ASC",
         )?;
         let rows = stmt.query_map([], map_sync_queue_row)?;
         let mut out = Vec::new();
@@ -980,9 +995,11 @@ impl Db {
         last_error: &str,
         blocked: bool,
     ) -> Result<(), AppError> {
-        let conn = self.lock_conn()?;
+        let mut conn = self.lock_conn()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let now = now_utc_iso();
         let status = if blocked { "blocked" } else { "failed" };
-        conn.execute(
+        tx.execute(
             "UPDATE sync_queue
              SET status = ?2, retry_count = ?3, retry_after = ?4, last_error = ?5, updated_at = ?6
              WHERE id = ?1",
@@ -992,9 +1009,20 @@ impl Db {
                 i64::from(retry_count),
                 retry_after,
                 last_error,
-                now_utc_iso()
+                now
             ],
         )?;
+        if blocked {
+            tx.execute(
+                "UPDATE sync_queue
+                 SET status = 'blocked', last_error = ?2, updated_at = ?3
+                 WHERE txn_group_id = (SELECT txn_group_id FROM sync_queue WHERE id = ?1)
+                   AND id != ?1
+                   AND status != 'blocked'",
+                params![op_id, last_error, now],
+            )?;
+        }
+        tx.commit()?;
         Ok(())
     }
 
@@ -1022,6 +1050,23 @@ impl Db {
         let conn = self.lock_conn()?;
         conn.execute(
             "DELETE FROM sync_queue WHERE entity_type = ?1 AND entity_id = ?2",
+            params![entity_type.as_str(), entity_id],
+        )?;
+        Ok(())
+    }
+
+    pub fn delete_sync_txn_groups_for_entity(
+        &self,
+        entity_type: SyncQueueEntity,
+        entity_id: &str,
+    ) -> Result<(), AppError> {
+        let conn = self.lock_conn()?;
+        conn.execute(
+            "DELETE FROM sync_queue
+             WHERE txn_group_id IN (
+                 SELECT DISTINCT txn_group_id FROM sync_queue
+                 WHERE entity_type = ?1 AND entity_id = ?2
+             )",
             params![entity_type.as_str(), entity_id],
         )?;
         Ok(())
@@ -1154,8 +1199,8 @@ impl Db {
             return Ok(());
         }
         let mut conn = self.lock_conn()?;
-        conn.execute_batch("PRAGMA defer_foreign_keys = ON;")?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.execute_batch("PRAGMA defer_foreign_keys = ON;")?;
 
         tx.execute(
             "UPDATE events SET id = ?2 WHERE id = ?1",
@@ -1219,8 +1264,8 @@ impl Db {
             return Ok(());
         }
         let mut conn = self.lock_conn()?;
-        conn.execute_batch("PRAGMA defer_foreign_keys = ON;")?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.execute_batch("PRAGMA defer_foreign_keys = ON;")?;
 
         tx.execute(
             "UPDATE tasks SET id = ?2 WHERE id = ?1",
@@ -1362,8 +1407,8 @@ impl Db {
         tx.execute("DELETE FROM task_lists WHERE provenance = 'demo'", [])?;
         tx.execute(
             "INSERT INTO settings (key, value_json, updated_at)
-             VALUES ('demo_wiped', '\"true\"', ?1)
-             ON CONFLICT(key) DO UPDATE SET value_json = '\"true\"', updated_at = excluded.updated_at",
+             VALUES ('demo_wiped', 'true', ?1)
+             ON CONFLICT(key) DO UPDATE SET value_json = 'true', updated_at = excluded.updated_at",
             params![now],
         )?;
         tx.commit()?;
@@ -1534,6 +1579,44 @@ fn insert_sync_op_conn(
             op.action.as_str(),
             op.payload_json,
             now,
+        ],
+    )?;
+    Ok(())
+}
+
+fn upsert_task_conn(conn: &rusqlite::Connection, task: &TaskRecord) -> Result<(), AppError> {
+    conn.execute(
+        "INSERT INTO tasks (
+            id, task_list_id, title, notes, due_date, status, completed_at,
+            position, parent_task_id, etag, provenance, updated_at, deleted_at
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
+         ON CONFLICT(id) DO UPDATE SET
+            task_list_id = excluded.task_list_id,
+            title = excluded.title,
+            notes = excluded.notes,
+            due_date = excluded.due_date,
+            status = excluded.status,
+            completed_at = excluded.completed_at,
+            position = excluded.position,
+            parent_task_id = excluded.parent_task_id,
+            etag = excluded.etag,
+            provenance = excluded.provenance,
+            updated_at = excluded.updated_at,
+            deleted_at = excluded.deleted_at",
+        params![
+            task.id,
+            task.task_list_id,
+            task.title,
+            task.notes,
+            task.due_date,
+            task.status.as_str(),
+            task.completed_at,
+            task.position,
+            task.parent_task_id,
+            task.etag,
+            task.provenance.as_str(),
+            task.updated_at,
+            task.deleted_at,
         ],
     )?;
     Ok(())

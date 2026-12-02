@@ -34,13 +34,14 @@ pub fn init_desktop(
         .and_then(|s| s.db.get_settings().ok())
         .unwrap_or_default();
 
-    tray::init_tray(app, settings.language)?;
+    tray::init_tray(app, settings.language, &settings.quick_add_shortcut)?;
 
     let wake_notify = Arc::new(Notify::new());
     let shared = Arc::new(taskbar_widget::WidgetSharedState::new(
         settings.theme,
         settings.language,
         settings.taskbar_placement,
+        settings.quick_add_shortcut.clone(),
         settings.taskbar_widget_enabled,
         theme::read_windows_theme(),
         wake_notify,

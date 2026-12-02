@@ -1,5 +1,6 @@
 import { events as tauriEvents, ipc } from '../ipc';
 import type {
+  AnimationMode,
   AppError,
   AppSettings,
   CalendarRecord,
@@ -31,11 +32,41 @@ import {
   toUtcRfc3339,
 } from '../i18n.svelte';
 
+const MOTION_EXPLICIT_STORAGE_KEY = 'gcal_motion_explicit';
+
+function getOsPrefersReducedMotion(): boolean {
+  return (
+    typeof window !== 'undefined' &&
+    window.matchMedia?.('(prefers-reduced-motion: reduce)').matches === true
+  );
+}
+
+function hasExplicitMotionChoice(): boolean {
+  try {
+    return (
+      typeof localStorage !== 'undefined' &&
+      localStorage.getItem(MOTION_EXPLICIT_STORAGE_KEY) === '1'
+    );
+  } catch {
+    return false;
+  }
+}
+
+function markExplicitMotionChoice(): void {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(MOTION_EXPLICIT_STORAGE_KEY, '1');
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
 export const DEFAULT_SETTINGS: AppSettings = {
   language: 'id',
   theme: 'system',
   density: 'comfortable',
-  animationMode: 'full',
+  animationMode: !hasExplicitMotionChoice() && getOsPrefersReducedMotion() ? 'minimal' : 'full',
   defaultView: 'week',
   weekStartsOn: 1,
   timeFormat: '24h',
@@ -185,12 +216,18 @@ class CalendarAppStore {
   private unlisteners: (() => void)[] = [];
   private tickTimer: ReturnType<typeof setInterval> | null = null;
   private mediaQuery: MediaQueryList | null = null;
+  private reducedMotionQuery: MediaQueryList | null = null;
 
   applyDocumentAttributes(): void {
     if (typeof document === 'undefined') return;
     const root = document.documentElement;
     root.dataset.theme = this.settings.theme;
     root.dataset.motion = this.settings.animationMode;
+    if (this.settings.animationMode === 'full' && hasExplicitMotionChoice()) {
+      root.dataset.motionExplicit = 'true';
+    } else {
+      delete root.dataset.motionExplicit;
+    }
     root.dataset.density = this.settings.density;
     i18n.setLanguage(this.settings.language);
   }
@@ -234,6 +271,17 @@ class CalendarAppStore {
       };
       this.mediaQuery.addEventListener('change', onThemeChange);
       this.unlisteners.push(() => this.mediaQuery?.removeEventListener('change', onThemeChange));
+
+      this.reducedMotionQuery = window.matchMedia('(prefers-reduced-motion: reduce)');
+      const onMotionChange = (e: MediaQueryListEvent) => {
+        if (!hasExplicitMotionChoice()) {
+          void this.updateSettings({ animationMode: e.matches ? 'minimal' : 'full' });
+        }
+      };
+      this.reducedMotionQuery.addEventListener('change', onMotionChange);
+      this.unlisteners.push(() =>
+        this.reducedMotionQuery?.removeEventListener('change', onMotionChange),
+      );
     }
 
     this.tickTimer = setInterval(() => {
@@ -300,7 +348,16 @@ class CalendarAppStore {
     boot: Awaited<ReturnType<typeof ipc.getBootstrapState>>,
     mode: 'main' | 'popover' | 'quickadd',
   ): void {
-    this.settings = boot.settings;
+    const shouldAutoReduce =
+      !hasExplicitMotionChoice() &&
+      getOsPrefersReducedMotion() &&
+      boot.settings.animationMode === 'full';
+    this.settings = shouldAutoReduce
+      ? { ...boot.settings, animationMode: 'minimal' }
+      : boot.settings;
+    if (shouldAutoReduce && isTauriRuntime()) {
+      void ipc.updateSettings({ animationMode: 'minimal' });
+    }
     if (mode === 'main') {
       this.currentView = boot.settings.defaultView;
     }
@@ -436,6 +493,11 @@ class CalendarAppStore {
     } else {
       this.setDate(addDaysLocal(d, delta * 7));
     }
+  }
+
+  async setExplicitAnimationMode(mode: AnimationMode): Promise<void> {
+    markExplicitMotionChoice();
+    await this.updateSettings({ animationMode: mode });
   }
 
   async updateSettings(patch: Partial<AppSettings>): Promise<void> {

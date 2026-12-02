@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from 'svelte';
   import { Bell, X } from 'lucide-svelte';
   import { i18n } from '../lib/i18n.svelte';
   import { appStore } from '../lib/stores/app.svelte';
@@ -21,10 +22,16 @@
   let timedRules = $state<ReminderRule[]>([]);
   let allDayRules = $state<ReminderRule[]>([]);
   let saving = $state(false);
+  let initializedCalId: string | null = null;
 
   $effect(() => {
-    timedRules = [...calendar.defaultReminders];
-    allDayRules = [...calendar.allDayDefaultReminders];
+    const id = calendar.id;
+    if (initializedCalId === id) return;
+    initializedCalId = id;
+    untrack(() => {
+      timedRules = [...calendar.defaultReminders];
+      allDayRules = [...calendar.allDayDefaultReminders];
+    });
   });
 
   async function save() {

@@ -170,7 +170,7 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  :root:not([data-motion="full"]) {
+  :root:not([data-motion-explicit="true"]) {
     --dur-press: 0ms;
     --dur-popover: 110ms;
     --dur-modal: 110ms;
@@ -395,12 +395,29 @@ select {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  :root:not([data-motion="full"]) .gm3-drawer-right,
-  :root:not([data-motion="full"]) .gm3-modal-surface,
-  :root:not([data-motion="full"]) .gm3-popover-surface,
-  :root:not([data-motion="full"]) .gm3-toast-surface {
+  :root:not([data-motion-explicit="true"]) .gm3-drawer-right,
+  :root:not([data-motion-explicit="true"]) .gm3-modal-surface,
+  :root:not([data-motion-explicit="true"]) .gm3-popover-surface,
+  :root:not([data-motion-explicit="true"]) .gm3-toast-surface {
     transform: none !important;
   }
+  :root:not([data-motion-explicit="true"]) .gm3-sync-spin {
+    animation: none !important;
+  }
+}
+
+@keyframes gm3-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.gm3-sync-spin {
+  animation: gm3-spin 0.9s linear infinite;
+}
+
+:root[data-motion="off"] .gm3-sync-spin {
+  animation: none !important;
 }
 
 /* Task SVG Checkmark Draw */

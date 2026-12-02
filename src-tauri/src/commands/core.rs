@@ -20,13 +20,13 @@ use crate::google::migrate::{
 };
 use crate::google::sync_worker::{
     dismiss_conflict as run_dismiss_conflict, refresh_sync_status_counts,
-    restore_conflict as run_restore_conflict,
+    restore_conflict as run_restore_conflict, upsert_remote_calendars_preserving_prefs,
 };
 use crate::google::tasks_api::{TasksApiClient, GOOGLE_TASKS_API_BASE};
 use crate::models::{
-    AppError, AppSettings, AppSettingsPatch, Attendee, BootstrapStateDto, CalendarRecord,
-    CreateEventInput, CreateTaskInput, DataChangedPayload, DiscardResultDto, EditScope,
-    EventInstance, EventRecord, EventStatus, FtsSearchResult, MigrationResultDto,
+    AccessRole, AppError, AppSettings, AppSettingsPatch, Attendee, BootstrapStateDto,
+    CalendarRecord, CreateEventInput, CreateTaskInput, DataChangedPayload, DiscardResultDto,
+    EditScope, EventInstance, EventRecord, EventStatus, FtsSearchResult, MigrationResultDto,
     OAuthConnectionState, OAuthStatusDto, Provenance, RsvpStatus, SendUpdates, SyncConflictDto,
     SyncStatusDto, TaskListRecord, TaskRecord, TaskStatus, UpdateCalendarInput, UpdateEventInput,
     UpdateTaskInput,
@@ -180,6 +180,14 @@ pub async fn create_event(
         .db
         .get_calendar(&input.calendar_id)?
         .ok_or_else(|| AppError::not_found("Target calendar not found"))?;
+    if matches!(
+        cal.access_role,
+        AccessRole::Reader | AccessRole::FreeBusyReader
+    ) {
+        return Err(AppError::forbidden(
+            "Cannot create events on a read-only calendar",
+        ));
+    }
 
     let validated_overrides = match &input.reminders_overrides {
         Some(rules) => validate_reminders(rules)?,
@@ -296,6 +304,30 @@ pub async fn update_event(
         .db
         .get_event(&input.event_id)?
         .ok_or_else(|| AppError::not_found("Event not found"))?;
+    if let Some(cal) = state.db.get_calendar(&target.calendar_id)? {
+        if matches!(
+            cal.access_role,
+            AccessRole::Reader | AccessRole::FreeBusyReader
+        ) {
+            return Err(AppError::forbidden(
+                "Cannot modify events on a read-only calendar",
+            ));
+        }
+    }
+    if let Some(dest_cal_id) = &input.calendar_id {
+        let dest_cal = state
+            .db
+            .get_calendar(dest_cal_id)?
+            .ok_or_else(|| AppError::not_found("Destination calendar not found"))?;
+        if matches!(
+            dest_cal.access_role,
+            AccessRole::Reader | AccessRole::FreeBusyReader
+        ) {
+            return Err(AppError::forbidden(
+                "Cannot move events to a read-only calendar",
+            ));
+        }
+    }
     let maybe_master = match &target.recurring_event_id {
         Some(mid) => state.db.get_event(mid)?,
         None => None,
@@ -350,6 +382,16 @@ pub async fn delete_event(
         .db
         .get_event(&event_id)?
         .ok_or_else(|| AppError::not_found("Event not found"))?;
+    if let Some(cal) = state.db.get_calendar(&target.calendar_id)? {
+        if matches!(
+            cal.access_role,
+            AccessRole::Reader | AccessRole::FreeBusyReader
+        ) {
+            return Err(AppError::forbidden(
+                "Cannot delete events on a read-only calendar",
+            ));
+        }
+    }
     let maybe_master = match &target.recurring_event_id {
         Some(mid) => state.db.get_event(mid)?,
         None => None,
@@ -371,11 +413,13 @@ pub async fn delete_event(
     )?;
     state.db.apply_split_plan(&plan)?;
 
-    // If deleting an unsynced local_* Google event entirely, clean up its pending Create ops too.
-    if target.id.starts_with("local_") && scope == EditScope::All {
+    // If deleting an unsynced local_* Google event entirely (including single non-recurring passed any scope), clean up its pending ops.
+    let effective_all =
+        scope == EditScope::All || (target.rrule.is_none() && target.recurring_event_id.is_none());
+    if target.id.starts_with("local_") && effective_all {
         state
             .db
-            .delete_sync_ops_for_entity(SyncQueueEntity::Event, &target.id)?;
+            .delete_sync_txn_groups_for_entity(SyncQueueEntity::Event, &target.id)?;
     }
 
     emit_data_changed(&app, &["events"], "delete_event");
@@ -821,9 +865,7 @@ pub async fn oauth_start(
         }
 
         if let Some(cals) = remote_cals {
-            for cal in cals {
-                let _ = state.db.upsert_calendar(&cal);
-            }
+            let _ = upsert_remote_calendars_preserving_prefs(&state.db, cals);
         }
         if let Some(tls) = remote_tls {
             for tl in tls {

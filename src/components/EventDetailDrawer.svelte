@@ -301,7 +301,7 @@
                 <span class="truncate" style="color: var(--text-primary);">
                   {att.displayName || att.email}
                   {#if att.isSelf}
-                    <span style="color: var(--text-muted);"> (You)</span>
+                    <span style="color: var(--text-muted);"> {d.detail.selfSuffix}</span>
                   {/if}
                 </span>
                 <span

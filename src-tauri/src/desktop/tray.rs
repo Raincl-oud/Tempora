@@ -16,10 +16,11 @@ const MENU_QUICKADD: &str = "tray_quickadd";
 const MENU_SYNC: &str = "tray_sync";
 const MENU_QUIT: &str = "tray_quit";
 
-fn build_tray_menu(app: &AppHandle, lang: Language) -> tauri::Result<Menu<Wry>> {
+fn build_tray_menu(app: &AppHandle, lang: Language, shortcut: &str) -> tauri::Result<Menu<Wry>> {
     let s = strings_for(lang);
+    let quick_label = s.tray_quick_add.replace("{shortcut}", shortcut);
     let open_item = MenuItem::with_id(app, MENU_OPEN, s.tray_open, true, None::<&str>)?;
-    let quickadd_item = MenuItem::with_id(app, MENU_QUICKADD, s.tray_quick_add, true, None::<&str>)?;
+    let quickadd_item = MenuItem::with_id(app, MENU_QUICKADD, &quick_label, true, None::<&str>)?;
     let sync_item = MenuItem::with_id(app, MENU_SYNC, s.tray_sync_now, true, None::<&str>)?;
     let sep = PredefinedMenuItem::separator(app)?;
     let quit_item = MenuItem::with_id(app, MENU_QUIT, s.tray_quit, true, None::<&str>)?;
@@ -30,8 +31,8 @@ fn build_tray_menu(app: &AppHandle, lang: Language) -> tauri::Result<Menu<Wry>> 
     )
 }
 
-pub fn init_tray(app: &AppHandle, lang: Language) -> Result<(), AppError> {
-    let menu = build_tray_menu(app, lang)?;
+pub fn init_tray(app: &AppHandle, lang: Language, shortcut: &str) -> Result<(), AppError> {
+    let menu = build_tray_menu(app, lang, shortcut)?;
 
     let mut builder = TrayIconBuilder::with_id(TRAY_ID)
         .menu(&menu)
@@ -78,9 +79,9 @@ pub fn init_tray(app: &AppHandle, lang: Language) -> Result<(), AppError> {
     Ok(())
 }
 
-pub fn rebuild_tray_menu(app: &AppHandle, lang: Language) {
+pub fn rebuild_tray_menu(app: &AppHandle, lang: Language, shortcut: &str) {
     if let Some(tray) = app.tray_by_id(TRAY_ID) {
-        if let Ok(menu) = build_tray_menu(app, lang) {
+        if let Ok(menu) = build_tray_menu(app, lang, shortcut) {
             let _ = tray.set_menu(Some(menu));
         }
     }

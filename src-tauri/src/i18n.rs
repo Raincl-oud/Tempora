@@ -21,7 +21,7 @@ pub struct NativeStrings {
 
 pub const ID_STRINGS: NativeStrings = NativeStrings {
     tray_open: "Buka GCalender",
-    tray_quick_add: "Tambah Cepat (Ctrl+Alt+N)",
+    tray_quick_add: "Tambah Cepat ({shortcut})",
     tray_sync_now: "Sinkronkan Sekarang",
     tray_quit: "Keluar",
     taskbar_live_prefix: "Live:",
@@ -40,7 +40,7 @@ pub const ID_STRINGS: NativeStrings = NativeStrings {
 
 pub const EN_STRINGS: NativeStrings = NativeStrings {
     tray_open: "Open GCalender",
-    tray_quick_add: "Quick-Add (Ctrl+Alt+N)",
+    tray_quick_add: "Quick-Add ({shortcut})",
     tray_sync_now: "Sync Now",
     tray_quit: "Quit",
     taskbar_live_prefix: "Live:",

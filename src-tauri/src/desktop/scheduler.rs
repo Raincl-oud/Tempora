@@ -129,18 +129,25 @@ fn handle_desktop_signal(
             if let Ok(mut g) = shared.placement.write() {
                 *g = settings.taskbar_placement;
             }
+            if let Ok(mut g) = shared.quick_add_shortcut.write() {
+                *g = settings.quick_add_shortcut.clone();
+            }
 
-            if *last_lang != settings.language {
+            let lang_changed = *last_lang != settings.language;
+            let shortcut_changed = *last_shortcut != settings.quick_add_shortcut;
+            if lang_changed {
                 *last_lang = settings.language;
-                rebuild_tray_menu(app, settings.language);
+            }
+            if shortcut_changed {
+                *last_shortcut = settings.quick_add_shortcut.clone();
+                sync_global_shortcut(app, &settings.quick_add_shortcut);
+            }
+            if lang_changed || shortcut_changed {
+                rebuild_tray_menu(app, settings.language, &settings.quick_add_shortcut);
             }
             if *last_placement != settings.taskbar_placement {
                 *last_placement = settings.taskbar_placement;
                 recreate_taskbar_if_docked(app);
-            }
-            if *last_shortcut != settings.quick_add_shortcut {
-                *last_shortcut = settings.quick_add_shortcut.clone();
-                sync_global_shortcut(app, &settings.quick_add_shortcut);
             }
             sync_autostart(app, settings.autostart);
             notify_widget_redraw(shared);
@@ -159,11 +166,13 @@ fn handle_desktop_signal(
 }
 
 pub fn send_test_toast(app: &AppHandle, lang: Language) -> Result<(), AppError> {
+    let now = Utc::now();
     let settings = app
         .try_state::<AppState>()
         .and_then(|s| s.db.get_settings().ok())
         .unwrap_or_default();
-    let (title, subtitle) = match lang {
+
+    let (default_title, default_subtitle) = match lang {
         Language::Id => (
             "Tes Notifikasi GCalender",
             "Pengingat desktop aktif & tombol aksi berfungsi",
@@ -173,12 +182,78 @@ pub fn send_test_toast(app: &AppHandle, lang: Language) -> Result<(), AppError> 
             "Desktop reminders are active & action buttons work",
         ),
     };
+
+    let mut target_id = "demo_evt_meet_sync".to_string();
+    let mut target_start = now.format("%Y-%m-%dT%H:%M:%SZ").to_string();
+    let mut title = default_title.to_string();
+    let mut subtitle = default_subtitle.to_string();
+    let mut meeting_url: Option<String> = None;
+
+    if let Some(state) = app.try_state::<AppState>() {
+        let local_tz: Tz = state.local_tz.parse().unwrap_or(chrono_tz::UTC);
+        if let Ok(calendars) = state.db.list_calendars() {
+            let cal_map: HashMap<String, CalendarRecord> =
+                calendars.iter().map(|c| (c.id.clone(), c.clone())).collect();
+            let selected_ids: Vec<String> = calendars
+                .iter()
+                .filter(|c| c.is_selected)
+                .map(|c| c.id.clone())
+                .collect();
+            let range_start = now - Duration::hours(1);
+            let range_end = now + Duration::days(7);
+            if let Ok((masters, exceptions)) =
+                state
+                    .db
+                    .list_events_for_expansion(range_start, range_end, Some(&selected_ids))
+            {
+                let instances = expand_events(
+                    &masters,
+                    &exceptions,
+                    &cal_map,
+                    range_start,
+                    range_end,
+                    local_tz,
+                );
+                let active: Vec<&EventInstance> = instances
+                    .iter()
+                    .filter(|i| {
+                        i.status != EventStatus::Cancelled && i.self_rsvp != RsvpStatus::Declined
+                    })
+                    .collect();
+                if let Some(chosen) = active
+                    .iter()
+                    .copied()
+                    .find(|i| i.meeting_url.is_some())
+                    .or_else(|| active.first().copied())
+                {
+                    target_id = chosen.event_id.clone();
+                    target_start = chosen.start_at.clone();
+                    if !chosen.summary.trim().is_empty() {
+                        title = format!("{default_title}: {}", chosen.summary.trim());
+                    }
+                    subtitle = format_event_subtitle(chosen, 10, local_tz, &settings);
+                    meeting_url = chosen.meeting_url.clone();
+                } else if let Ok(Some(demo)) = state.db.get_event("demo_evt_meet_sync") {
+                    target_id = demo.id;
+                    target_start = demo.start_at;
+                    meeting_url = crate::recurrence::extract_meeting_url(
+                        demo.conference_url.as_deref(),
+                        demo.conference_data_json.as_deref(),
+                        &demo.location,
+                        &demo.description,
+                    )
+                    .0;
+                }
+            }
+        }
+    }
+
     let xml = build_event_toast_xml(
-        "demo_evt_standup",
-        &Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string(),
-        title,
-        subtitle,
-        Some("https://meet.google.com/demo-test-link"),
+        &target_id,
+        &target_start,
+        &title,
+        &subtitle,
+        meeting_url.as_deref(),
         settings.snooze_minutes,
         lang,
     );
@@ -272,7 +347,8 @@ fn run_tick(
         .collect();
 
     let range_start = now - Duration::hours(24);
-    let range_end = now + Duration::days(3);
+    // Cover Google Calendar's max 4-week (40,320m) reminder offset plus 1 day TZ margin.
+    let range_end = now + Duration::days(29);
     let (masters, exceptions) =
         state
             .db

@@ -177,7 +177,7 @@
         const order: AnimationMode[] = ['full', 'minimal', 'off'];
         const next =
           order[(order.indexOf(appStore.settings.animationMode) + 1) % order.length];
-        void appStore.updateSettings({ animationMode: next });
+        void appStore.setExplicitAnimationMode(next);
         onClose();
       },
     },

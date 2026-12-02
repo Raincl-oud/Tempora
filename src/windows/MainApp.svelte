@@ -267,7 +267,7 @@
       endTz: ev.endTz,
     });
 
-    if (updated) {
+    if (updated && scope !== 'this_and_following') {
       const msg = kind === 'resize' ? d.detail.eventResized : d.detail.eventMoved;
       appStore.showToast(msg, async () => {
         await appStore.updateEvent({
@@ -540,6 +540,7 @@
     {@const ev = pendingDeleteEvent}
     <ScopeDialog
       mode="delete"
+      allowThisAndFollowing={ev.canEditSchedule}
       onSelect={(scope) => {
         pendingDeleteEvent = null;
         void executeDelete(ev, scope);
@@ -552,6 +553,7 @@
     {@const req = pendingReschedule}
     <ScopeDialog
       mode="edit"
+      allowThisAndFollowing={req.ev.canEditSchedule}
       onSelect={(scope) => {
         pendingReschedule = null;
         void executeReschedule(req.ev, req.newStartAt, req.newEndAt, scope, req.kind);

@@ -27,6 +27,7 @@ pub struct WidgetSharedState {
     pub theme_mode: RwLock<ThemeMode>,
     pub lang: RwLock<Language>,
     pub placement: RwLock<TaskbarPlacement>,
+    pub quick_add_shortcut: RwLock<String>,
     pub os_theme: RwLock<WindowsThemeState>,
     pub enabled: AtomicBool,
     pub active_hwnd: AtomicIsize,
@@ -38,6 +39,7 @@ impl WidgetSharedState {
         theme_mode: ThemeMode,
         lang: Language,
         placement: TaskbarPlacement,
+        quick_add_shortcut: String,
         enabled: bool,
         os_theme: WindowsThemeState,
         wake_notify: Arc<Notify>,
@@ -47,6 +49,7 @@ impl WidgetSharedState {
             theme_mode: RwLock::new(theme_mode),
             lang: RwLock::new(lang),
             placement: RwLock::new(placement),
+            quick_add_shortcut: RwLock::new(quick_add_shortcut),
             os_theme: RwLock::new(os_theme),
             enabled: AtomicBool::new(enabled),
             active_hwnd: AtomicIsize::new(0),
@@ -57,13 +60,16 @@ impl WidgetSharedState {
 
 #[cfg(windows)]
 mod win_impl {
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
     use std::panic::{AssertUnwindSafe, catch_unwind};
+    use std::rc::Rc;
     use std::sync::Arc;
     use std::sync::atomic::Ordering;
     use std::time::Duration;
 
-    use deskband11lib::{HostEvent, TaskbarContentHost, TaskbarContentHostOptions, TaskbarContentPlacement};
+    use deskband11lib::{
+        HostEvent, TaskbarContentHost, TaskbarContentHostOptions, TaskbarContentPlacement,
+    };
     use tauri::{AppHandle, Manager};
     use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
     use windows::Win32::Graphics::Gdi::{BeginPaint, EndPaint, InvalidateRect, PAINTSTRUCT};
@@ -75,7 +81,7 @@ mod win_impl {
     use windows::Win32::UI::WindowsAndMessaging::{
         AppendMenuW, CREATESTRUCTW, CS_HREDRAW, CS_VREDRAW, CreatePopupMenu, CreateWindowExW,
         DefWindowProcW, DestroyMenu, DestroyWindow, GWLP_USERDATA, GetClientRect, GetCursorPos,
-        GetWindowLongPtrW, IDC_HAND, LoadCursorW, MF_STRING, PBT_APMRESUMEAUTOMATIC,
+        GetWindowLongPtrW, IDC_HAND, IsWindow, LoadCursorW, MF_STRING, PBT_APMRESUMEAUTOMATIC,
         PBT_APMRESUMESUSPEND, PostMessageW, RegisterClassExW, SW_SHOWNOACTIVATE,
         SetForegroundWindow, SetWindowLongPtrW, ShowWindow, TPM_BOTTOMALIGN, TPM_LEFTALIGN,
         TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, WM_DPICHANGED, WM_ERASEBKGND,
@@ -85,13 +91,11 @@ mod win_impl {
     };
     use windows::core::w;
 
-    const WM_MOUSELEAVE: u32 = 0x02A3;
-
     use crate::desktop::d2d_renderer::{D2dRenderSurface, D2dRenderer, with_pcwstr};
     use crate::desktop::floating_pill::{
         WM_APP_UPDATE_MODEL, create_floating_pill, destroy_floating_pill,
     };
-    use crate::desktop::theme::{read_windows_theme, resolve_taskbar_is_dark};
+    use crate::desktop::theme::{read_windows_theme, resolve_pill_is_dark, resolve_taskbar_is_dark};
     use crate::desktop::windows::toggle_popover;
     use crate::i18n::strings_for;
     use crate::models::{
@@ -101,6 +105,7 @@ mod win_impl {
 
     use super::WidgetSharedState;
 
+    const WM_MOUSELEAVE: u32 = 0x02A3;
     const MAX_RECREATE_FAILURES: u32 = 3;
     const MENU_CMD_OPEN: usize = 1001;
     const MENU_CMD_QUICKADD: usize = 1002;
@@ -109,8 +114,8 @@ mod win_impl {
     struct SlotWindowState {
         app: AppHandle,
         shared: Arc<WidgetSharedState>,
-        renderer: RefCell<Option<D2dRenderer>>,
-        hovered: bool,
+        renderer: Rc<RefCell<Option<D2dRenderer>>>,
+        hovered: Cell<bool>,
     }
 
     struct MainThreadHostController {
@@ -144,6 +149,30 @@ mod win_impl {
             };
             let _ = RegisterClassExW(&wc);
         });
+    }
+
+    /// Takes ownership of `Option<Box<T>>` passed via `lpCreateParams` during `WM_NCCREATE`.
+    /// If `CreateWindowExW` fails before `WM_NCCREATE`, the caller's `Option` drops cleanly;
+    /// if it fails after `WM_NCCREATE`, `WM_NCDESTROY` drops the pointer once with zero double-free.
+    pub unsafe fn take_create_param<T>(hwnd: HWND, lparam: LPARAM) {
+        let cs = unsafe { &*(lparam.0 as *const CREATESTRUCTW) };
+        if !cs.lpCreateParams.is_null() {
+            let opt = unsafe { &mut *(cs.lpCreateParams as *mut Option<Box<T>>) };
+            if let Some(boxed) = opt.take() {
+                unsafe {
+                    SetWindowLongPtrW(hwnd, GWLP_USERDATA, Box::into_raw(boxed) as isize);
+                }
+            }
+        }
+    }
+
+    pub unsafe fn drop_wnd_user_data<T>(hwnd: HWND) {
+        let ptr = unsafe { SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0) as *mut T };
+        if !ptr.is_null() {
+            unsafe {
+                drop(Box::from_raw(ptr));
+            }
+        }
     }
 
     fn map_placement(p: TaskbarPlacement) -> TaskbarContentPlacement {
@@ -225,13 +254,13 @@ mod win_impl {
 
             ensure_slot_class_registered();
 
-            let state = Box::new(SlotWindowState {
+            let mut state_opt = Some(Box::new(SlotWindowState {
                 app: self.app.clone(),
                 shared: self.shared.clone(),
-                renderer: RefCell::new(D2dRenderer::new().ok()),
-                hovered: false,
-            });
-            let raw_ptr = Box::into_raw(state);
+                renderer: Rc::new(RefCell::new(D2dRenderer::new().ok())),
+                hovered: Cell::new(false),
+            }));
+            let param_ptr: *mut Option<Box<SlotWindowState>> = &mut state_opt;
             let hinst = unsafe { GetModuleHandleW(None).ok().map(|m| m.into()) };
 
             let hwnd = match unsafe {
@@ -247,12 +276,12 @@ mod win_impl {
                     None,
                     None,
                     hinst,
-                    Some(raw_ptr.cast()),
+                    Some(param_ptr.cast()),
                 )
             } {
                 Ok(h) => h,
                 Err(e) => {
-                    unsafe { drop(Box::from_raw(raw_ptr)) };
+                    drop(state_opt);
                     self.activate_fallback(Some(format!("CreateWindowExW failed: {e}")));
                     return;
                 }
@@ -292,10 +321,26 @@ mod win_impl {
             let app_cb = self.app.clone();
             let hwnd_raw = hwnd.0 as isize;
 
-            host.set_event_handler(move |event| {
-                let h = HWND(hwnd_raw as *mut _);
-                match event {
-                    HostEvent::Attached => {
+            host.set_event_handler(move |event| match event {
+                HostEvent::Attached => {
+                    let app_main = app_cb.clone();
+                    let _ = app_cb.run_on_main_thread(move || {
+                        let h = HWND(hwnd_raw as *mut _);
+                        let valid = CONTROLLER.with(|cell| {
+                            if let Some(ctrl) = cell.borrow_mut().as_mut() {
+                                if ctrl.generation == epoch
+                                    && ctrl.slot_hwnd == Some(h)
+                                    && unsafe { IsWindow(Some(h)).as_bool() }
+                                {
+                                    ctrl.recreate_failures = 0;
+                                    return true;
+                                }
+                            }
+                            false
+                        });
+                        if !valid {
+                            return;
+                        }
                         unsafe {
                             let _ = ShowWindow(h, SW_SHOWNOACTIVATE);
                             let _ = InvalidateRect(Some(h), None, false);
@@ -307,7 +352,7 @@ mod win_impl {
                         let w_dip = f64::from((rect.right - rect.left).max(1)) / scale;
                         let h_dip = f64::from((rect.bottom - rect.top).max(1)) / scale;
                         set_host_status(
-                            &app_cb,
+                            &app_main,
                             TaskbarHostStatus {
                                 mode: TaskbarHostMode::Docked,
                                 width: w_dip,
@@ -316,24 +361,31 @@ mod win_impl {
                                 reason: None,
                             },
                         );
-                        let _ = app_cb.run_on_main_thread(move || {
-                            CONTROLLER.with(|cell| {
-                                if let Some(ctrl) = cell.borrow_mut().as_mut() {
-                                    if ctrl.generation == epoch {
-                                        ctrl.recreate_failures = 0;
-                                    }
-                                }
-                            });
+                    });
+                }
+                HostEvent::ContentBoundsChanged { width, height, .. } => {
+                    let w = *width;
+                    let h_dip = *height;
+                    let app_main = app_cb.clone();
+                    let _ = app_cb.run_on_main_thread(move || {
+                        let h = HWND(hwnd_raw as *mut _);
+                        let valid = CONTROLLER.with(|cell| {
+                            cell.borrow().as_ref().is_some_and(|ctrl| {
+                                ctrl.generation == epoch
+                                    && ctrl.slot_hwnd == Some(h)
+                                    && unsafe { IsWindow(Some(h)).as_bool() }
+                            })
                         });
-                    }
-                    HostEvent::ContentBoundsChanged { width, height, .. } => {
+                        if !valid {
+                            return;
+                        }
                         let dpi = unsafe { GetDpiForWindow(h).max(96) };
                         set_host_status(
-                            &app_cb,
+                            &app_main,
                             TaskbarHostStatus {
                                 mode: TaskbarHostMode::Docked,
-                                width: *width,
-                                height: *height,
+                                width: w,
+                                height: h_dip,
                                 dpi,
                                 reason: None,
                             },
@@ -341,40 +393,53 @@ mod win_impl {
                         unsafe {
                             let _ = InvalidateRect(Some(h), None, false);
                         }
-                    }
-                    HostEvent::TaskbarWindowRecreationRequired => {
-                        let app_re = app_cb.clone();
-                        let _ = app_cb.run_on_main_thread(move || {
-                            schedule_recreation_on_main(&app_re, epoch);
-                        });
-                    }
-                    HostEvent::AttachFailed(err) => {
-                        let reason = format!("Taskbar attach failed: {err}");
-                        let _ = app_cb.run_on_main_thread(move || {
-                            CONTROLLER.with(|cell| {
-                                if let Some(ctrl) = cell.borrow_mut().as_mut() {
-                                    if ctrl.generation == epoch {
-                                        ctrl.activate_fallback(Some(reason));
-                                    }
-                                }
-                            });
-                        });
-                    }
-                    HostEvent::LayoutError(err) => {
-                        let reason = format!("Taskbar layout error: {err}");
-                        set_host_status(
-                            &app_cb,
-                            TaskbarHostStatus {
-                                mode: TaskbarHostMode::Docked,
-                                width: 250.0,
-                                height: 42.0,
-                                dpi: unsafe { GetDpiForWindow(h).max(96) },
-                                reason: Some(reason),
-                            },
-                        );
-                    }
-                    _ => {}
+                    });
                 }
+                HostEvent::TaskbarWindowRecreationRequired => {
+                    let app_re = app_cb.clone();
+                    let _ = app_cb.run_on_main_thread(move || {
+                        schedule_recreation_on_main(&app_re, epoch);
+                    });
+                }
+                HostEvent::AttachFailed(err) => {
+                    let reason = format!("Taskbar attach failed: {err}");
+                    let _ = app_cb.run_on_main_thread(move || {
+                        CONTROLLER.with(|cell| {
+                            if let Some(ctrl) = cell.borrow_mut().as_mut() {
+                                if ctrl.generation == epoch {
+                                    ctrl.activate_fallback(Some(reason));
+                                }
+                            }
+                        });
+                    });
+                }
+                HostEvent::LayoutError(err) => {
+                    let reason = format!("Taskbar layout error: {err}");
+                    let app_main = app_cb.clone();
+                    let _ = app_cb.run_on_main_thread(move || {
+                        let h = HWND(hwnd_raw as *mut _);
+                        let valid = CONTROLLER.with(|cell| {
+                            cell.borrow().as_ref().is_some_and(|ctrl| {
+                                ctrl.generation == epoch
+                                    && ctrl.slot_hwnd == Some(h)
+                                    && unsafe { IsWindow(Some(h)).as_bool() }
+                            })
+                        });
+                        if valid {
+                            set_host_status(
+                                &app_main,
+                                TaskbarHostStatus {
+                                    mode: TaskbarHostMode::Docked,
+                                    width: 250.0,
+                                    height: 42.0,
+                                    dpi: unsafe { GetDpiForWindow(h).max(96) },
+                                    reason: Some(reason),
+                                },
+                            );
+                        }
+                    });
+                }
+                _ => {}
             });
 
             if let Err(e) = host.attach_when_layout_ready() {
@@ -393,7 +458,7 @@ mod win_impl {
     }
 
     fn schedule_recreation_on_main(app: &AppHandle, expected_gen: u64) {
-        let should_fallback = CONTROLLER.with(|cell| {
+        let should_schedule = CONTROLLER.with(|cell| {
             let mut borrow = cell.borrow_mut();
             let Some(ctrl) = borrow.as_mut() else {
                 return false;
@@ -407,12 +472,12 @@ mod win_impl {
                 ctrl.activate_fallback(Some(
                     "Taskbar host recreation failed 3 times; switched to floating pill".to_string(),
                 ));
-                return true;
+                return false;
             }
-            false
+            true
         });
 
-        if should_fallback {
+        if !should_schedule {
             return;
         }
 
@@ -534,7 +599,7 @@ mod win_impl {
         let os_theme = *shared.os_theme.read().unwrap_or_else(|e| e.into_inner());
         let surface = if is_floating {
             D2dRenderSurface::FloatingPill {
-                is_dark: crate::desktop::theme::resolve_pill_is_dark(theme_mode, os_theme),
+                is_dark: resolve_pill_is_dark(theme_mode, os_theme),
                 hovered,
             }
         } else {
@@ -592,9 +657,18 @@ mod win_impl {
         }
     }
 
-    pub fn show_native_context_menu(hwnd: HWND, app: &AppHandle, shared: &WidgetSharedState) {
+    /// Runs a Win32 modal popup menu using owned `AppHandle` + `Arc<WidgetSharedState>`
+    /// so no reference into `GWLP_USERDATA` lives across `TrackPopupMenu`.
+    pub fn show_native_context_menu(hwnd: HWND, app: AppHandle, shared: Arc<WidgetSharedState>) {
         let lang = *shared.lang.read().unwrap_or_else(|e| e.into_inner());
+        let shortcut = shared
+            .quick_add_shortcut
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
         let s = strings_for(lang);
+        let quick_label = s.tray_quick_add.replace("{shortcut}", &shortcut);
+
         unsafe {
             let Ok(hmenu) = CreatePopupMenu() else {
                 return;
@@ -602,7 +676,7 @@ mod win_impl {
             with_pcwstr(s.tray_open, |text| {
                 let _ = AppendMenuW(hmenu, MF_STRING, MENU_CMD_OPEN, text);
             });
-            with_pcwstr(s.tray_quick_add, |text| {
+            with_pcwstr(&quick_label, |text| {
                 let _ = AppendMenuW(hmenu, MF_STRING, MENU_CMD_QUICKADD, text);
             });
             with_pcwstr(s.tray_sync_now, |text| {
@@ -670,29 +744,19 @@ mod win_impl {
         lparam: LPARAM,
     ) -> LRESULT {
         if msg == WM_NCCREATE {
-            let cs = unsafe { &*(lparam.0 as *const CREATESTRUCTW) };
-            if !cs.lpCreateParams.is_null() {
-                unsafe {
-                    SetWindowLongPtrW(hwnd, GWLP_USERDATA, cs.lpCreateParams as isize);
-                }
-            }
-            return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
-        }
-
-        let state_ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut SlotWindowState };
-        if state_ptr.is_null() {
+            unsafe { take_create_param::<SlotWindowState>(hwnd, lparam) };
             return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
         }
 
         if msg == WM_NCDESTROY {
-            unsafe {
-                SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
-                drop(Box::from_raw(state_ptr));
-            }
+            unsafe { drop_wnd_user_data::<SlotWindowState>(hwnd) };
             return LRESULT(0);
         }
 
-        let state = unsafe { &mut *state_ptr };
+        let state_ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const SlotWindowState };
+        if state_ptr.is_null() {
+            return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
+        }
 
         match msg {
             WM_ERASEBKGND => LRESULT(1),
@@ -701,45 +765,83 @@ mod win_impl {
                 LRESULT(0)
             }
             WM_PAINT => {
-                paint_widget_hwnd(hwnd, &state.renderer, &state.shared, state.hovered, false);
+                let (renderer, shared, hovered) = {
+                    let state = unsafe { &*state_ptr };
+                    (
+                        state.renderer.clone(),
+                        state.shared.clone(),
+                        state.hovered.get(),
+                    )
+                };
+                paint_widget_hwnd(hwnd, &renderer, &shared, hovered, false);
                 LRESULT(0)
             }
             WM_MOUSEMOVE => {
-                if !state.hovered {
-                    state.hovered = true;
+                let should_track = {
+                    let state = unsafe { &*state_ptr };
+                    if !state.hovered.get() {
+                        state.hovered.set(true);
+                        true
+                    } else {
+                        false
+                    }
+                };
+                if should_track {
                     track_mouse_leave(hwnd);
                 }
                 LRESULT(0)
             }
             WM_MOUSELEAVE => {
-                state.hovered = false;
+                {
+                    let state = unsafe { &*state_ptr };
+                    state.hovered.set(false);
+                }
                 let _ = unsafe { InvalidateRect(Some(hwnd), None, false) };
                 LRESULT(0)
             }
             WM_LBUTTONUP => {
-                let app = state.app.clone();
+                let app = {
+                    let state = unsafe { &*state_ptr };
+                    state.app.clone()
+                };
                 toggle_popover(&app);
                 LRESULT(0)
             }
             WM_RBUTTONUP => {
-                show_native_context_menu(hwnd, &state.app, &state.shared);
+                let (app, shared) = {
+                    let state = unsafe { &*state_ptr };
+                    (state.app.clone(), state.shared.clone())
+                };
+                show_native_context_menu(hwnd, app, shared);
                 LRESULT(0)
             }
             WM_DPICHANGED => {
-                if let Ok(mut renderer_opt) = state.renderer.try_borrow_mut() {
-                    if let Some(renderer) = renderer_opt.as_mut() {
-                        renderer.invalidate_target();
+                let renderer = {
+                    let state = unsafe { &*state_ptr };
+                    state.renderer.clone()
+                };
+                if let Ok(mut renderer_opt) = renderer.try_borrow_mut() {
+                    if let Some(r) = renderer_opt.as_mut() {
+                        r.invalidate_target();
                     }
                 }
                 let _ = unsafe { InvalidateRect(Some(hwnd), None, false) };
                 LRESULT(0)
             }
             WM_SETTINGCHANGE => {
-                handle_setting_change(&state.shared, hwnd);
+                let shared = {
+                    let state = unsafe { &*state_ptr };
+                    state.shared.clone()
+                };
+                handle_setting_change(&shared, hwnd);
                 LRESULT(0)
             }
             WM_POWERBROADCAST => {
-                handle_power_broadcast(&state.app, &state.shared, wparam);
+                let (app, shared) = {
+                    let state = unsafe { &*state_ptr };
+                    (state.app.clone(), state.shared.clone())
+                };
+                handle_power_broadcast(&app, &shared, wparam);
                 LRESULT(0)
             }
             _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
@@ -749,15 +851,21 @@ mod win_impl {
 
 #[cfg(windows)]
 pub use win_impl::{
-    handle_power_broadcast, handle_setting_change, init_taskbar_widget, notify_widget_redraw,
-    paint_widget_hwnd, recreate_taskbar_if_docked, set_host_status, set_taskbar_enabled,
-    show_native_context_menu, shutdown_widget_and_exit, track_mouse_leave, update_widget_model,
+    drop_wnd_user_data, handle_power_broadcast, handle_setting_change, init_taskbar_widget,
+    notify_widget_redraw, paint_widget_hwnd, recreate_taskbar_if_docked, set_host_status,
+    set_taskbar_enabled, show_native_context_menu, shutdown_widget_and_exit, take_create_param,
+    track_mouse_leave, update_widget_model,
 };
 
 #[cfg(not(windows))]
 pub fn init_taskbar_widget(_app: &tauri::AppHandle, _shared: Arc<WidgetSharedState>) {}
 #[cfg(not(windows))]
-pub fn set_taskbar_enabled(_app: &tauri::AppHandle, _shared: &Arc<WidgetSharedState>, _enabled: bool) {}
+pub fn set_taskbar_enabled(
+    _app: &tauri::AppHandle,
+    _shared: &Arc<WidgetSharedState>,
+    _enabled: bool,
+) {
+}
 #[cfg(not(windows))]
 pub fn recreate_taskbar_if_docked(_app: &tauri::AppHandle) {}
 #[cfg(not(windows))]

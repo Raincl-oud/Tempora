@@ -513,6 +513,14 @@ fn urlencoding_segment(seg: &str) -> String {
 }
 
 pub fn event_to_google_json(ev: &EventRecord, create_meet: bool) -> Value {
+    event_to_google_json_inner(ev, create_meet, false)
+}
+
+pub fn event_to_google_patch_json(ev: &EventRecord, create_meet: bool) -> Value {
+    event_to_google_json_inner(ev, create_meet, true)
+}
+
+fn event_to_google_json_inner(ev: &EventRecord, create_meet: bool, is_patch: bool) -> Value {
     let start_obj = if ev.is_all_day {
         json!({ "date": ev.start_at.get(..10).unwrap_or(&ev.start_at) })
     } else {
@@ -524,14 +532,11 @@ pub fn event_to_google_json(ev: &EventRecord, create_meet: bool) -> Value {
         json!({ "dateTime": ev.end_at, "timeZone": ev.end_tz })
     };
 
-    let mut obj = json!({
-        "summary": ev.summary,
-        "description": ev.description,
-        "location": ev.location,
-        "start": start_obj,
-        "end": end_obj,
-        "reminders": {
-            "useDefault": ev.use_default_reminders,
+    let reminders_obj = if ev.use_default_reminders {
+        json!({ "useDefault": true })
+    } else {
+        json!({
+            "useDefault": false,
             "overrides": ev.reminders_overrides.iter().map(|r| json!({
                 "method": match r.method {
                     ReminderMethod::Popup => "popup",
@@ -539,12 +544,24 @@ pub fn event_to_google_json(ev: &EventRecord, create_meet: bool) -> Value {
                 },
                 "minutes": r.minutes
             })).collect::<Vec<_>>()
-        }
+        })
+    };
+
+    let mut obj = json!({
+        "summary": ev.summary,
+        "description": ev.description,
+        "location": ev.location,
+        "start": start_obj,
+        "end": end_obj,
+        "reminders": reminders_obj
     });
 
     if let Some(cid) = &ev.color_id {
         obj["colorId"] = json!(cid);
+    } else if is_patch {
+        obj["colorId"] = Value::Null;
     }
+
     if let Some(rrule) = &ev.rrule {
         let mut lines = vec![format!("RRULE:{}", rrule.trim_start_matches("RRULE:"))];
         if !ev.exdate.is_empty() {
@@ -554,17 +571,23 @@ pub fn event_to_google_json(ev: &EventRecord, create_meet: bool) -> Value {
             lines.push(format!("RDATE:{}", ev.rdate.join(",")));
         }
         obj["recurrence"] = json!(lines);
+    } else if is_patch && ev.recurring_event_id.is_none() {
+        obj["recurrence"] = json!([]);
     }
-    if let Some(rec_id) = &ev.recurring_event_id {
-        obj["recurringEventId"] = json!(rec_id);
+
+    if !is_patch {
+        if let Some(rec_id) = &ev.recurring_event_id {
+            obj["recurringEventId"] = json!(rec_id);
+        }
+        if let Some(orig) = &ev.original_start_time {
+            obj["originalStartTime"] = if ev.is_all_day {
+                json!({ "date": orig.get(..10).unwrap_or(orig) })
+            } else {
+                json!({ "dateTime": orig, "timeZone": ev.start_tz })
+            };
+        }
     }
-    if let Some(orig) = &ev.original_start_time {
-        obj["originalStartTime"] = if ev.is_all_day {
-            json!({ "date": orig.get(..10).unwrap_or(orig) })
-        } else {
-            json!({ "dateTime": orig, "timeZone": ev.start_tz })
-        };
-    }
+
     if !ev.attendees.is_empty() {
         obj["attendees"] = json!(ev
             .attendees
@@ -576,7 +599,10 @@ pub fn event_to_google_json(ev: &EventRecord, create_meet: bool) -> Value {
                 "responseStatus": a.response_status.as_str(),
             }))
             .collect::<Vec<_>>());
+    } else if is_patch {
+        obj["attendees"] = json!([]);
     }
+
     if create_meet {
         obj["conferenceData"] = json!({
             "createRequest": {
@@ -738,11 +764,9 @@ pub fn parse_google_event_json(
         .and_then(|o| o.get("displayName"))
         .and_then(|v| v.as_str())
         .map(str::to_string);
-    let is_organizer = val
-        .get("organizer")
-        .and_then(|o| o.get("self"))
-        .and_then(|v| v.as_bool())
-        .unwrap_or(true);
+    let is_organizer = val.get("organizer").map_or(true, |o| {
+        o.get("self").and_then(|v| v.as_bool()).unwrap_or(false)
+    });
     let guests_can_modify = val
         .get("guestsCanModify")
         .and_then(|v| v.as_bool())

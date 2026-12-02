@@ -187,7 +187,9 @@
       {:else}
         <RefreshCw
           size={15}
-          class={appStore.sync.state === 'syncing' ? 'animate-spin' : ''}
+          class={appStore.sync.state === 'syncing' && appStore.settings.animationMode !== 'off'
+            ? 'gm3-sync-spin'
+            : ''}
         />
       {/if}
       <span class="hidden xl:inline">

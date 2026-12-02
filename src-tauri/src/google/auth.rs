@@ -273,7 +273,22 @@ async fn post_form_urlencoded(
     Ok((status, body))
 }
 
-pub async fn ensure_valid_access_token(
+fn escape_html(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+pub async fn force_refresh_access_token(
     http: &reqwest::Client,
     store: &dyn CredentialStore,
     token_endpoint: &str,
@@ -281,18 +296,6 @@ pub async fn ensure_valid_access_token(
     let Some(mut tokens) = load_oauth_tokens(store)? else {
         return Ok(AuthTokenOutcome::NotConnected);
     };
-    if tokens.expired {
-        return Ok(AuthTokenOutcome::InvalidGrant(
-            "OAuth session expired; reconnect required".to_string(),
-        ));
-    }
-
-    if let Ok(exp) = DateTime::parse_from_rfc3339(&tokens.expires_at) {
-        if exp.with_timezone(&Utc) > Utc::now() + ChronoDuration::seconds(60) {
-            return Ok(AuthTokenOutcome::Valid(tokens.access_token));
-        }
-    }
-
     let Some(refresh_token) = tokens.refresh_token.clone() else {
         tokens.expired = true;
         save_oauth_tokens(store, &tokens)?;
@@ -342,6 +345,29 @@ pub async fn ensure_valid_access_token(
     )))
 }
 
+pub async fn ensure_valid_access_token(
+    http: &reqwest::Client,
+    store: &dyn CredentialStore,
+    token_endpoint: &str,
+) -> Result<AuthTokenOutcome, AppError> {
+    let Some(tokens) = load_oauth_tokens(store)? else {
+        return Ok(AuthTokenOutcome::NotConnected);
+    };
+    if tokens.expired {
+        return Ok(AuthTokenOutcome::InvalidGrant(
+            "OAuth session expired; reconnect required".to_string(),
+        ));
+    }
+
+    if let Ok(exp) = DateTime::parse_from_rfc3339(&tokens.expires_at) {
+        if exp.with_timezone(&Utc) > Utc::now() + ChronoDuration::seconds(60) {
+            return Ok(AuthTokenOutcome::Valid(tokens.access_token));
+        }
+    }
+
+    force_refresh_access_token(http, store, token_endpoint).await
+}
+
 pub async fn run_loopback_pkce_flow<F>(
     http: &reqwest::Client,
     store: &dyn CredentialStore,
@@ -351,7 +377,7 @@ where
     F: FnOnce(&str) -> Result<(), AppError>,
 {
     let creds = load_client_credentials(store)?.ok_or_else(|| {
-        AppError::validation("Client ID dan Client Secret Google harus diisi terlebih dahulu")
+        AppError::validation("Google OAuth Client ID and Client Secret are required")
     })?;
 
     let listener = TcpListener::bind("127.0.0.1:0")
@@ -391,10 +417,11 @@ where
     let params: HashMap<String, String> = callback_url.query_pairs().into_owned().collect();
 
     if let Some(err) = params.get("error") {
+        let escaped_err = escape_html(err);
         let html = format!(
             "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nConnection: close\r\n\r\n\
              <html><body style='font-family:Segoe UI,sans-serif;padding:40px;text-align:center'>\
-             <h2>Otorisasi Dibatalkan / Authorization Failed</h2><p>{err}</p></body></html>"
+             <h2>Otorisasi Dibatalkan / Authorization Failed</h2><p>{escaped_err}</p></body></html>"
         );
         let _ = socket.write_all(html.as_bytes()).await;
         return Err(AppError::auth(format!("Google OAuth error: {err}")));

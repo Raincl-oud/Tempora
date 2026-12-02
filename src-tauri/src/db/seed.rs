@@ -30,7 +30,10 @@ fn weekday_to_rrule_code(wd: chrono::Weekday) -> &'static str {
 }
 
 pub fn ensure_demo_seed_if_empty(db: &Db, now: DateTime<Utc>) -> Result<bool, AppError> {
-    if db.get_setting_raw("demo_wiped")?.as_deref() == Some("true") {
+    if matches!(
+        db.get_setting_raw("demo_wiped")?.as_deref(),
+        Some("true") | Some("\"true\"")
+    ) {
         return Ok(false);
     }
 

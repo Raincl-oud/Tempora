@@ -38,7 +38,7 @@ mod win_impl {
     use windows::Data::Xml::Dom::XmlDocument;
     use windows::UI::Notifications::{ToastNotification, ToastNotificationManager};
     use windows::Win32::Foundation::ERROR_SUCCESS;
-    use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
+    use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize};
     use windows::Win32::System::Registry::{
         HKEY, HKEY_CURRENT_USER, REG_SZ, RegCloseKey, RegCreateKeyW, RegSetValueExW,
     };
@@ -130,14 +130,27 @@ mod win_impl {
         }
     }
 
+    struct ComGuard {
+        should_uninit: bool,
+    }
+
+    impl Drop for ComGuard {
+        fn drop(&mut self) {
+            if self.should_uninit {
+                unsafe { CoUninitialize() };
+            }
+        }
+    }
+
     pub fn dispatch_toast_xml(
         xml: &str,
         tag: Option<&str>,
         group: Option<&str>,
     ) -> Result<(), AppError> {
-        unsafe {
-            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
-        }
+        let hr = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+        let _com_guard = ComGuard {
+            should_uninit: hr.is_ok(),
+        };
 
         let doc = XmlDocument::new()
             .map_err(|e| AppError::desktop(format!("XmlDocument::new failed: {e}")))?;
