@@ -1,0 +1,862 @@
+use serde::{Deserialize, Serialize};
+use std::fmt;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AppErrorCode {
+    Validation,
+    NotFound,
+    Forbidden,
+    Conflict,
+    Auth,
+    Network,
+    Db,
+    Desktop,
+    Internal,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppError {
+    pub code: AppErrorCode,
+    pub message: String,
+    pub retryable: bool,
+}
+
+impl AppError {
+    pub fn validation(msg: impl Into<String>) -> Self {
+        Self { code: AppErrorCode::Validation, message: msg.into(), retryable: false }
+    }
+    pub fn not_found(msg: impl Into<String>) -> Self {
+        Self { code: AppErrorCode::NotFound, message: msg.into(), retryable: false }
+    }
+    pub fn forbidden(msg: impl Into<String>) -> Self {
+        Self { code: AppErrorCode::Forbidden, message: msg.into(), retryable: false }
+    }
+    pub fn conflict(msg: impl Into<String>) -> Self {
+        Self { code: AppErrorCode::Conflict, message: msg.into(), retryable: true }
+    }
+    pub fn auth(msg: impl Into<String>) -> Self {
+        Self { code: AppErrorCode::Auth, message: msg.into(), retryable: false }
+    }
+    pub fn network(msg: impl Into<String>) -> Self {
+        Self { code: AppErrorCode::Network, message: msg.into(), retryable: true }
+    }
+    pub fn db(msg: impl Into<String>) -> Self {
+        Self { code: AppErrorCode::Db, message: msg.into(), retryable: false }
+    }
+    pub fn desktop(msg: impl Into<String>) -> Self {
+        Self { code: AppErrorCode::Desktop, message: msg.into(), retryable: false }
+    }
+    pub fn internal(msg: impl Into<String>) -> Self {
+        Self { code: AppErrorCode::Internal, message: msg.into(), retryable: false }
+    }
+}
+
+impl fmt::Display for AppError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "[{:?}] {}", self.code, self.message)
+    }
+}
+
+impl std::error::Error for AppError {}
+
+impl From<rusqlite::Error> for AppError {
+    fn from(e: rusqlite::Error) -> Self {
+        Self::db(e.to_string())
+    }
+}
+
+impl From<serde_json::Error> for AppError {
+    fn from(e: serde_json::Error) -> Self {
+        Self::internal(format!("JSON error: {e}"))
+    }
+}
+
+impl From<tauri::Error> for AppError {
+    fn from(e: tauri::Error) -> Self {
+        Self::desktop(e.to_string())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Provenance {
+    Demo,
+    Local,
+    Google,
+}
+
+impl Provenance {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Demo => "demo",
+            Self::Local => "local",
+            Self::Google => "google",
+        }
+    }
+
+    pub fn from_db(s: &str) -> Self {
+        match s {
+            "demo" => Self::Demo,
+            "google" => Self::Google,
+            _ => Self::Local,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AccessRole {
+    Owner,
+    Writer,
+    Reader,
+    FreeBusyReader,
+}
+
+impl AccessRole {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Owner => "owner",
+            Self::Writer => "writer",
+            Self::Reader => "reader",
+            Self::FreeBusyReader => "freeBusyReader",
+        }
+    }
+
+    pub fn from_db(s: &str) -> Self {
+        match s {
+            "owner" => Self::Owner,
+            "writer" => Self::Writer,
+            "reader" => Self::Reader,
+            _ => Self::FreeBusyReader,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EventStatus {
+    Confirmed,
+    Tentative,
+    Cancelled,
+}
+
+impl EventStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Confirmed => "confirmed",
+            Self::Tentative => "tentative",
+            Self::Cancelled => "cancelled",
+        }
+    }
+
+    pub fn from_db(s: &str) -> Self {
+        match s {
+            "tentative" => Self::Tentative,
+            "cancelled" => Self::Cancelled,
+            _ => Self::Confirmed,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum RsvpStatus {
+    NeedsAction,
+    Accepted,
+    Tentative,
+    Declined,
+}
+
+impl RsvpStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::NeedsAction => "needsAction",
+            Self::Accepted => "accepted",
+            Self::Tentative => "tentative",
+            Self::Declined => "declined",
+        }
+    }
+
+    pub fn from_db(s: &str) -> Self {
+        match s {
+            "needsAction" => Self::NeedsAction,
+            "tentative" => Self::Tentative,
+            "declined" => Self::Declined,
+            _ => Self::Accepted,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReminderMethod {
+    Popup,
+    Email,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReminderUnit {
+    Minutes,
+    Hours,
+    Days,
+    Weeks,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReminderRule {
+    pub method: ReminderMethod,
+    pub minutes: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EditScope {
+    Single,
+    ThisAndFollowing,
+    All,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SendUpdates {
+    All,
+    ExternalOnly,
+    None,
+}
+
+impl SendUpdates {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::All => "all",
+            Self::ExternalOnly => "externalOnly",
+            Self::None => "none",
+        }
+    }
+
+    pub fn from_db(s: &str) -> Option<Self> {
+        match s {
+            "all" => Some(Self::All),
+            "externalOnly" => Some(Self::ExternalOnly),
+            "none" => Some(Self::None),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WindowKind {
+    Main,
+    Popover,
+    Quickadd,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Language {
+    Id,
+    En,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ThemeMode {
+    System,
+    Light,
+    Dark,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DensityMode {
+    Comfortable,
+    Compact,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AnimationMode {
+    Full,
+    Minimal,
+    Off,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CalendarView {
+    Day,
+    Week,
+    Month,
+    Agenda,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskbarPlacement {
+    Auto,
+    LeftEdge,
+    BeforeNotificationArea,
+    BeforeStartButton,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MeetingProvider {
+    Meet,
+    Zoom,
+    Teams,
+    Webex,
+    Other,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TimeFormat {
+    #[serde(rename = "24h")]
+    H24,
+    #[serde(rename = "12h")]
+    H12,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TaskStatus {
+    NeedsAction,
+    Completed,
+}
+
+impl TaskStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::NeedsAction => "needsAction",
+            Self::Completed => "completed",
+        }
+    }
+
+    pub fn from_db(s: &str) -> Self {
+        match s {
+            "completed" => Self::Completed,
+            _ => Self::NeedsAction,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Attendee {
+    pub email: String,
+    pub display_name: Option<String>,
+    pub response_status: RsvpStatus,
+    pub organizer: bool,
+    pub is_self: bool,
+    pub optional: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CalendarRecord {
+    pub id: String,
+    pub summary: String,
+    pub description: String,
+    pub time_zone: string_alias::Str,
+    pub color_id: Option<String>,
+    pub background_color: String,
+    pub foreground_color: String,
+    pub access_role: AccessRole,
+    pub is_primary: bool,
+    pub is_selected: bool,
+    pub default_reminders: Vec<ReminderRule>,
+    pub all_day_default_reminders: Vec<ReminderRule>,
+    pub provenance: Provenance,
+    pub has_sync_token: bool,
+    pub updated_at: String,
+    #[serde(default, skip_serializing)]
+    pub sync_token: Option<String>,
+    #[serde(default, skip_serializing)]
+    pub etag: Option<String>,
+    #[serde(default, skip_serializing)]
+    pub deleted_at: Option<String>,
+}
+
+mod string_alias {
+    pub type Str = String;
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EventRecord {
+    pub id: String,
+    pub calendar_id: String,
+    pub ical_uid: Option<String>,
+    pub summary: String,
+    pub description: String,
+    pub location: String,
+    pub start_at: String,
+    pub end_at: String,
+    pub start_tz: String,
+    pub end_tz: String,
+    pub is_all_day: bool,
+    pub color_id: Option<String>,
+    pub status: EventStatus,
+    pub visibility: String,
+    pub transparency: String,
+    pub rrule: Option<String>,
+    pub exdate: Vec<String>,
+    pub rdate: Vec<String>,
+    pub recurring_event_id: Option<String>,
+    pub original_start_time: Option<String>,
+    pub use_default_reminders: bool,
+    pub reminders_overrides: Vec<ReminderRule>,
+    pub organizer_email: Option<String>,
+    pub organizer_display_name: Option<String>,
+    pub is_organizer: bool,
+    pub guests_can_modify: bool,
+    pub self_rsvp: RsvpStatus,
+    pub attendees: Vec<Attendee>,
+    pub conference_url: Option<String>,
+    pub conference_data_json: Option<String>,
+    pub pending_meet: bool,
+    pub pending_send_updates: Option<SendUpdates>,
+    pub provenance: Provenance,
+    pub etag: Option<String>,
+    pub updated_at: String,
+    pub deleted_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EventInstance {
+    pub instance_key: String,
+    pub event_id: String,
+    pub master_event_id: Option<String>,
+    pub calendar_id: String,
+    pub summary: String,
+    pub description: String,
+    pub location: String,
+    pub start_at: String,
+    pub end_at: String,
+    pub start_tz: String,
+    pub end_tz: String,
+    pub is_all_day: bool,
+    pub color_id: Option<String>,
+    pub effective_color_hex: String,
+    pub status: EventStatus,
+    pub rrule: Option<String>,
+    pub is_recurring: bool,
+    pub is_exception: bool,
+    pub original_start_time: Option<String>,
+    pub use_default_reminders: bool,
+    pub reminders_overrides: Vec<ReminderRule>,
+    pub effective_reminders: Vec<ReminderRule>,
+    pub organizer_email: Option<String>,
+    pub organizer_display_name: Option<String>,
+    pub is_organizer: bool,
+    pub guests_can_modify: bool,
+    pub can_edit_schedule: bool,
+    pub self_rsvp: RsvpStatus,
+    pub attendees: Vec<Attendee>,
+    pub meeting_url: Option<String>,
+    pub meeting_provider: Option<MeetingProvider>,
+    pub pending_meet: bool,
+    pub pending_send_updates: Option<SendUpdates>,
+    pub provenance: Provenance,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskListRecord {
+    pub id: String,
+    pub title: String,
+    pub is_default: bool,
+    pub provenance: Provenance,
+    pub updated_at: String,
+    #[serde(default, skip_serializing)]
+    pub etag: Option<String>,
+    #[serde(default, skip_serializing)]
+    pub deleted_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskRecord {
+    pub id: String,
+    pub task_list_id: String,
+    pub title: String,
+    pub notes: String,
+    pub due_date: Option<String>,
+    pub status: TaskStatus,
+    pub completed_at: Option<String>,
+    pub position: String,
+    pub parent_task_id: Option<String>,
+    pub provenance: Provenance,
+    pub updated_at: String,
+    #[serde(default, skip_serializing)]
+    pub etag: Option<String>,
+    #[serde(default, skip_serializing)]
+    pub deleted_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SnoozedReminderRecord {
+    pub id: String,
+    pub event_id: String,
+    pub instance_start: String,
+    pub fire_at: String,
+    pub fired: bool,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppSettings {
+    pub language: Language,
+    pub theme: ThemeMode,
+    pub density: DensityMode,
+    pub animation_mode: AnimationMode,
+    pub default_view: CalendarView,
+    pub week_starts_on: u8,
+    pub time_format: TimeFormat,
+    pub quick_add_shortcut: String,
+    pub autostart: bool,
+    pub snooze_minutes: u32,
+    pub daily_tasks_reminder_enabled: bool,
+    pub daily_tasks_reminder_time: String,
+    pub taskbar_widget_enabled: bool,
+    pub taskbar_placement: TaskbarPlacement,
+    pub show_tasks_in_all_day: bool,
+    pub left_sidebar_open: bool,
+    pub right_sidebar_open: bool,
+}
+
+impl Default for AppSettings {
+    fn default() -> Self {
+        Self {
+            language: Language::Id,
+            theme: ThemeMode::System,
+            density: DensityMode::Comfortable,
+            animation_mode: AnimationMode::Full,
+            default_view: CalendarView::Week,
+            week_starts_on: 1,
+            time_format: TimeFormat::H24,
+            quick_add_shortcut: "Ctrl+Alt+N".to_string(),
+            autostart: true,
+            snooze_minutes: 5,
+            daily_tasks_reminder_enabled: true,
+            daily_tasks_reminder_time: "08:00".to_string(),
+            taskbar_widget_enabled: true,
+            taskbar_placement: TaskbarPlacement::Auto,
+            show_tasks_in_all_day: true,
+            left_sidebar_open: true,
+            right_sidebar_open: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppSettingsPatch {
+    pub language: Option<Language>,
+    pub theme: Option<ThemeMode>,
+    pub density: Option<DensityMode>,
+    pub animation_mode: Option<AnimationMode>,
+    pub default_view: Option<CalendarView>,
+    pub week_starts_on: Option<u8>,
+    pub time_format: Option<TimeFormat>,
+    pub quick_add_shortcut: Option<String>,
+    pub autostart: Option<bool>,
+    pub snooze_minutes: Option<u32>,
+    pub daily_tasks_reminder_enabled: Option<bool>,
+    pub daily_tasks_reminder_time: Option<String>,
+    pub taskbar_widget_enabled: Option<bool>,
+    pub taskbar_placement: Option<TaskbarPlacement>,
+    pub show_tasks_in_all_day: Option<bool>,
+    pub left_sidebar_open: Option<bool>,
+    pub right_sidebar_open: Option<bool>,
+}
+
+impl AppSettings {
+    pub fn apply_patch(&mut self, p: AppSettingsPatch) {
+        if let Some(v) = p.language { self.language = v; }
+        if let Some(v) = p.theme { self.theme = v; }
+        if let Some(v) = p.density { self.density = v; }
+        if let Some(v) = p.animation_mode { self.animation_mode = v; }
+        if let Some(v) = p.default_view { self.default_view = v; }
+        if let Some(v) = p.week_starts_on { self.week_starts_on = v; }
+        if let Some(v) = p.time_format { self.time_format = v; }
+        if let Some(v) = p.quick_add_shortcut { self.quick_add_shortcut = v; }
+        if let Some(v) = p.autostart { self.autostart = v; }
+        if let Some(v) = p.snooze_minutes { self.snooze_minutes = v.clamp(1, 120); }
+        if let Some(v) = p.daily_tasks_reminder_enabled { self.daily_tasks_reminder_enabled = v; }
+        if let Some(v) = p.daily_tasks_reminder_time { self.daily_tasks_reminder_time = v; }
+        if let Some(v) = p.taskbar_widget_enabled { self.taskbar_widget_enabled = v; }
+        if let Some(v) = p.taskbar_placement { self.taskbar_placement = v; }
+        if let Some(v) = p.show_tasks_in_all_day { self.show_tasks_in_all_day = v; }
+        if let Some(v) = p.left_sidebar_open { self.left_sidebar_open = v; }
+        if let Some(v) = p.right_sidebar_open { self.right_sidebar_open = v; }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OAuthConnectionState {
+    Disconnected,
+    Connecting,
+    Connected,
+    Expired,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OAuthStatusDto {
+    pub state: OAuthConnectionState,
+    pub account_email: Option<String>,
+    pub account_name: Option<String>,
+    pub has_client_credentials: bool,
+    pub client_id_preview: Option<String>,
+    pub last_error: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SyncStateKind {
+    Idle,
+    Syncing,
+    Offline,
+    Error,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncStatusDto {
+    pub state: SyncStateKind,
+    pub last_synced_at: Option<String>,
+    pub pending_queue_count: usize,
+    pub open_conflicts_count: usize,
+    pub last_error: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ConflictEntityType {
+    Calendar,
+    Event,
+    Task,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ConflictStatus {
+    Open,
+    Restored,
+    Dismissed,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncConflictDto {
+    pub id: String,
+    pub entity_type: ConflictEntityType,
+    pub entity_id: String,
+    pub summary: String,
+    pub local_snapshot_json: String,
+    pub remote_snapshot_json: String,
+    pub reason: String,
+    pub status: ConflictStatus,
+    pub created_at: String,
+    pub expires_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MigrationPromptDto {
+    pub local_events_count: usize,
+    pub local_tasks_count: usize,
+    pub target_calendar_name: String,
+    pub target_task_list_name: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MigrationResultDto {
+    pub migrated_events: usize,
+    pub migrated_tasks: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiscardResultDto {
+    pub discarded_events: usize,
+    pub discarded_tasks: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ToastActionKind {
+    Open,
+    Join,
+    Snooze,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ToastFocusPayload {
+    pub event_id: String,
+    pub instance_start: String,
+    pub action: ToastActionKind,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskbarHostMode {
+    Docked,
+    FloatingFallback,
+    Disabled,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskbarHostStatus {
+    pub mode: TaskbarHostMode,
+    pub width: f64,
+    pub height: f64,
+    pub dpi: u32,
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BootstrapStateDto {
+    pub settings: AppSettings,
+    pub calendars: Vec<CalendarRecord>,
+    pub task_lists: Vec<TaskListRecord>,
+    pub oauth: OAuthStatusDto,
+    pub sync: SyncStatusDto,
+    pub taskbar_host: TaskbarHostStatus,
+    pub pending_migration: Option<MigrationPromptDto>,
+    pub pending_focus: Option<ToastFocusPayload>,
+    pub is_demo_mode: bool,
+    pub local_time_zone: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FtsSearchResult {
+    pub events: Vec<EventInstance>,
+    pub tasks: Vec<TaskRecord>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DataChangedPayload {
+    pub scopes: Vec<String>,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AttendeeInput {
+    pub email: String,
+    pub display_name: Option<String>,
+    pub optional: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateEventInput {
+    pub calendar_id: String,
+    pub summary: String,
+    pub description: Option<String>,
+    pub location: Option<String>,
+    pub start_at: String,
+    pub end_at: String,
+    pub start_tz: String,
+    pub end_tz: String,
+    pub is_all_day: bool,
+    pub color_id: Option<String>,
+    pub rrule: Option<String>,
+    pub use_default_reminders: bool,
+    pub reminders_overrides: Option<Vec<ReminderRule>>,
+    pub attendees: Option<Vec<AttendeeInput>>,
+    pub create_meet: Option<bool>,
+    pub send_updates: Option<SendUpdates>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateEventInput {
+    pub event_id: String,
+    pub scope: EditScope,
+    pub instance_start: Option<String>,
+    pub calendar_id: Option<String>,
+    pub summary: Option<String>,
+    pub description: Option<String>,
+    pub location: Option<String>,
+    pub start_at: Option<String>,
+    pub end_at: Option<String>,
+    pub start_tz: Option<String>,
+    pub end_tz: Option<String>,
+    pub is_all_day: Option<bool>,
+    pub color_id: Option<String>,
+    pub clear_color_id: Option<bool>,
+    pub rrule: Option<String>,
+    pub clear_rrule: Option<bool>,
+    pub use_default_reminders: Option<bool>,
+    pub reminders_overrides: Option<Vec<ReminderRule>>,
+    pub attendees: Option<Vec<AttendeeInput>>,
+    pub create_meet: Option<bool>,
+    pub send_updates: Option<SendUpdates>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateCalendarInput {
+    pub calendar_id: String,
+    pub is_selected: Option<bool>,
+    pub default_reminders: Option<Vec<ReminderRule>>,
+    pub all_day_default_reminders: Option<Vec<ReminderRule>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateTaskInput {
+    pub task_list_id: String,
+    pub title: String,
+    pub notes: Option<String>,
+    pub due_date: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateTaskInput {
+    pub task_id: String,
+    pub title: Option<String>,
+    pub notes: Option<String>,
+    pub due_date: Option<String>,
+    pub clear_due_date: Option<bool>,
+    pub status: Option<TaskStatus>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TaskbarRenderModel {
+    pub primary_text: String,
+    pub secondary_text: String,
+    pub tooltip: String,
+    pub accent_hex: String,
+    pub is_live: bool,
+    pub is_urgent: bool,
+    pub target_event_id: Option<String>,
+    pub target_instance_start: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ToastDeepLinkAction {
+    Open { event_id: String, instance_start: String },
+    Join { event_id: String, instance_start: String },
+    Snooze { event_id: String, instance_start: String, minutes: Option<u32> },
+    OpenTasks,
+}

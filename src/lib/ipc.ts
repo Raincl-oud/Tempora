@@ -1,0 +1,156 @@
+import { invoke } from '@tauri-apps/api/core';
+import { listen, type UnlistenFn } from '@tauri-apps/api/event';
+import { openUrl } from '@tauri-apps/plugin-opener';
+import type {
+  AppSettings,
+  BootstrapStateDto,
+  CalendarRecord,
+  CreateEventInput,
+  CreateTaskInput,
+  DataChangedPayload,
+  DiscardResultDto,
+  EditScope,
+  EventInstance,
+  FtsSearchResult,
+  MigrationPromptDto,
+  MigrationResultDto,
+  OAuthStatusDto,
+  RsvpStatus,
+  SendUpdates,
+  SyncConflictDto,
+  SyncStatusDto,
+  TaskListRecord,
+  TaskRecord,
+  TaskbarHostStatus,
+  ToastFocusPayload,
+  UpdateCalendarInput,
+  UpdateEventInput,
+  UpdateTaskInput,
+  WindowKind,
+} from './types';
+
+export const ipc = {
+  getBootstrapState: () => invoke<BootstrapStateDto>('get_bootstrap_state'),
+
+  queryEventInstances: (params: {
+    rangeStart: string;
+    rangeEnd: string;
+    calendarIds?: string[];
+  }) => invoke<EventInstance[]>('query_event_instances', params),
+
+  searchFts: (params: { query: string; limit?: number }) =>
+    invoke<FtsSearchResult>('search_fts', params),
+
+  createEvent: (input: CreateEventInput) =>
+    invoke<EventInstance>('create_event', { input }),
+
+  updateEvent: (input: UpdateEventInput) =>
+    invoke<EventInstance>('update_event', { input }),
+
+  deleteEvent: (params: {
+    eventId: string;
+    scope: EditScope;
+    instanceStart?: string;
+    sendUpdates?: SendUpdates;
+  }) => invoke<void>('delete_event', params),
+
+  rsvpEvent: (params: {
+    eventId: string;
+    instanceStart?: string;
+    response: RsvpStatus;
+    scope?: EditScope;
+  }) => invoke<EventInstance>('rsvp_event', params),
+
+  updateCalendar: (input: UpdateCalendarInput) =>
+    invoke<CalendarRecord>('update_calendar', { input }),
+
+  listTaskLists: () => invoke<TaskListRecord[]>('list_task_lists'),
+
+  listTasks: (params?: { taskListId?: string; includeCompleted?: boolean }) =>
+    invoke<TaskRecord[]>('list_tasks', params ?? {}),
+
+  createTask: (input: CreateTaskInput) =>
+    invoke<TaskRecord>('create_task', { input }),
+
+  toggleTask: (params: { taskId: string; completed: boolean }) =>
+    invoke<TaskRecord>('toggle_task', params),
+
+  updateTask: (input: UpdateTaskInput) =>
+    invoke<TaskRecord>('update_task', { input }),
+
+  deleteTask: (params: { taskId: string }) =>
+    invoke<void>('delete_task', params),
+
+  getSettings: () => invoke<AppSettings>('get_settings'),
+
+  updateSettings: (patch: Partial<AppSettings>) =>
+    invoke<AppSettings>('update_settings', { patch }),
+
+  oauthStart: (params?: { clientId?: string; clientSecret?: string }) =>
+    invoke<OAuthStatusDto>('oauth_start', params ?? {}),
+
+  oauthStatus: () => invoke<OAuthStatusDto>('oauth_status'),
+
+  oauthDisconnect: () => invoke<OAuthStatusDto>('oauth_disconnect'),
+
+  syncNow: () => invoke<SyncStatusDto>('sync_now'),
+
+  getSyncStatus: () => invoke<SyncStatusDto>('get_sync_status'),
+
+  listConflicts: (params?: { includeResolved?: boolean }) =>
+    invoke<SyncConflictDto[]>('list_conflicts', params ?? {}),
+
+  restoreConflict: (params: { conflictId: string }) =>
+    invoke<void>('restore_conflict', params),
+
+  dismissConflict: (params: { conflictId: string }) =>
+    invoke<void>('dismiss_conflict', params),
+
+  migrateLocalToGoogle: () =>
+    invoke<MigrationResultDto>('migrate_local_to_google'),
+
+  discardLocalData: () => invoke<DiscardResultDto>('discard_local_data'),
+
+  openWindow: (params: {
+    window: WindowKind;
+    focusEventId?: string;
+    focusInstanceStart?: string;
+  }) => invoke<void>('open_window', params),
+
+  closeCurrentWindow: () => invoke<void>('close_current_window'),
+
+  getTaskbarHostStatus: () =>
+    invoke<TaskbarHostStatus>('get_taskbar_host_status'),
+
+  testToastNotification: () => invoke<void>('test_toast_notification'),
+
+  snoozeReminder: (params: {
+    eventId: string;
+    instanceStart: string;
+    minutes?: number;
+  }) => invoke<void>('snooze_reminder', params),
+
+  openExternalUrl: (url: string) => openUrl(url),
+};
+
+export const events = {
+  onDataChanged: (cb: (payload: DataChangedPayload) => void): Promise<UnlistenFn> =>
+    listen<DataChangedPayload>('gcal://data-changed', (e) => cb(e.payload)),
+
+  onSyncStatus: (cb: (payload: SyncStatusDto) => void): Promise<UnlistenFn> =>
+    listen<SyncStatusDto>('gcal://sync-status', (e) => cb(e.payload)),
+
+  onToastFocus: (cb: (payload: ToastFocusPayload) => void): Promise<UnlistenFn> =>
+    listen<ToastFocusPayload>('gcal://toast-focus', (e) => cb(e.payload)),
+
+  onSettingsChanged: (cb: (payload: AppSettings) => void): Promise<UnlistenFn> =>
+    listen<AppSettings>('gcal://settings-changed', (e) => cb(e.payload)),
+
+  onOAuthState: (cb: (payload: OAuthStatusDto) => void): Promise<UnlistenFn> =>
+    listen<OAuthStatusDto>('gcal://oauth-state', (e) => cb(e.payload)),
+
+  onMigrationPrompt: (
+    cb: (payload: MigrationPromptDto) => void,
+  ): Promise<UnlistenFn> =>
+    listen<MigrationPromptDto>('gcal://migration-prompt', (e) => cb(e.payload)),
+};
