@@ -1,45 +1,98 @@
+use chrono::{Duration, Utc};
 use tauri::{AppHandle, State, WebviewWindow};
 
-use crate::models::{AppError, TaskbarHostStatus, WindowKind};
-use crate::state::AppState;
-
-fn unimpl() -> AppError {
-    AppError::internal("Desktop commands stub")
-}
+use crate::desktop::scheduler::send_test_toast;
+use crate::desktop::windows::{destroy_window, open_window_async};
+use crate::models::{
+    AppError, Language, TaskbarHostStatus, ToastActionKind, ToastFocusPayload, WindowKind,
+};
+use crate::state::{AppState, DesktopSignal};
 
 #[tauri::command]
 pub async fn open_window(
-    _app: AppHandle,
+    app: AppHandle,
     _state: State<'_, AppState>,
-    _window: WindowKind,
-    _focus_event_id: Option<String>,
-    _focus_instance_start: Option<String>,
+    window: WindowKind,
+    focus_event_id: Option<String>,
+    focus_instance_start: Option<String>,
 ) -> Result<(), AppError> {
-    Err(unimpl())
+    let focus = focus_event_id.and_then(|id| {
+        let trimmed = id.trim().to_string();
+        if trimmed.is_empty() {
+            None
+        } else {
+            Some(ToastFocusPayload {
+                event_id: trimmed,
+                instance_start: focus_instance_start.unwrap_or_default(),
+                action: ToastActionKind::Open,
+            })
+        }
+    });
+    open_window_async(&app, window, focus).await
 }
 
 #[tauri::command]
-pub async fn close_current_window(_window: WebviewWindow) -> Result<(), AppError> {
-    Err(unimpl())
+pub async fn close_current_window(window: WebviewWindow) -> Result<(), AppError> {
+    destroy_window(&window)
 }
 
 #[tauri::command]
-pub async fn get_taskbar_host_status(_state: State<'_, AppState>) -> Result<TaskbarHostStatus, AppError> {
-    Err(unimpl())
+pub async fn get_taskbar_host_status(
+    state: State<'_, AppState>,
+) -> Result<TaskbarHostStatus, AppError> {
+    let guard = state
+        .taskbar_status
+        .read()
+        .map_err(|_| AppError::internal("Taskbar status lock poisoned"))?;
+    Ok(guard.clone())
 }
 
 #[tauri::command]
-pub async fn test_toast_notification(_state: State<'_, AppState>) -> Result<(), AppError> {
-    Err(unimpl())
+pub async fn test_toast_notification(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<(), AppError> {
+    let lang = state
+        .db
+        .get_settings()
+        .map(|s| s.language)
+        .unwrap_or(Language::Id);
+    send_test_toast(&app, lang)
 }
 
 #[tauri::command]
 pub async fn snooze_reminder(
     _app: AppHandle,
-    _state: State<'_, AppState>,
-    _event_id: String,
-    _instance_start: String,
-    _minutes: Option<u32>,
+    state: State<'_, AppState>,
+    event_id: String,
+    instance_start: String,
+    minutes: Option<u32>,
 ) -> Result<(), AppError> {
-    Err(unimpl())
+    let trimmed_id = event_id.trim();
+    if trimmed_id.is_empty() {
+        return Err(AppError::validation("eventId cannot be empty"));
+    }
+
+    let mins = minutes
+        .unwrap_or_else(|| {
+            state
+                .db
+                .get_settings()
+                .map(|s| s.snooze_minutes)
+                .unwrap_or(5)
+        })
+        .clamp(1, 120);
+
+    let fire_at = (Utc::now() + Duration::minutes(i64::from(mins)))
+        .format("%Y-%m-%dT%H:%M:%SZ")
+        .to_string();
+
+    state
+        .db
+        .insert_snoozed_reminder(trimmed_id, &instance_start, &fire_at)?;
+
+    let _ = state
+        .desktop_tx
+        .send(DesktopSignal::RefreshTaskbarAndReminders);
+    Ok(())
 }
