@@ -4,8 +4,8 @@ use serde_json::{json, Value};
 use uuid::Uuid;
 
 use crate::models::{
-    AccessRole, Attendee, CalendarRecord, EventRecord, EventStatus, Provenance, ReminderMethod,
-    ReminderRule, RsvpStatus, SendUpdates,
+    normalize_transparency, normalize_visibility, AccessRole, Attendee, CalendarRecord,
+    EventRecord, EventStatus, Provenance, ReminderMethod, ReminderRule, RsvpStatus, SendUpdates,
 };
 use crate::recurrence::expander::canonical_start_key;
 use crate::recurrence::extract_meeting_url;
@@ -553,6 +553,8 @@ fn event_to_google_json_inner(ev: &EventRecord, create_meet: bool, is_patch: boo
         "location": ev.location,
         "start": start_obj,
         "end": end_obj,
+        "visibility": ev.visibility,
+        "transparency": ev.transparency,
         "reminders": reminders_obj
     });
 
@@ -838,16 +840,8 @@ pub fn parse_google_event_json(
         is_all_day,
         color_id: val.get("colorId").and_then(|v| v.as_str()).map(str::to_string),
         status,
-        visibility: val
-            .get("visibility")
-            .and_then(|v| v.as_str())
-            .unwrap_or("default")
-            .to_string(),
-        transparency: val
-            .get("transparency")
-            .and_then(|v| v.as_str())
-            .unwrap_or("opaque")
-            .to_string(),
+        visibility: normalize_visibility(val.get("visibility").and_then(|v| v.as_str())),
+        transparency: normalize_transparency(val.get("transparency").and_then(|v| v.as_str())),
         rrule,
         exdate,
         rdate,

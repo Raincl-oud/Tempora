@@ -39,6 +39,8 @@ fn timed_instance(
         color_id: None,
         effective_color_hex: color_hex.to_string(),
         status: EventStatus::Confirmed,
+        visibility: "default".to_string(),
+        transparency: "opaque".to_string(),
         rrule: None,
         is_recurring: false,
         is_exception: false,

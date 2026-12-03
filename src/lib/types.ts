@@ -16,6 +16,8 @@ export interface AppError {
 export type Provenance = 'demo' | 'local' | 'google';
 export type AccessRole = 'owner' | 'writer' | 'reader' | 'freeBusyReader';
 export type EventStatus = 'confirmed' | 'tentative' | 'cancelled';
+export type EventVisibility = 'default' | 'public' | 'private';
+export type EventTransparency = 'opaque' | 'transparent';
 export type RsvpStatus = 'needsAction' | 'accepted' | 'tentative' | 'declined';
 export type ReminderMethod = 'popup' | 'email';
 export type ReminderUnit = 'minutes' | 'hours' | 'days' | 'weeks';
@@ -95,6 +97,8 @@ export interface EventInstance {
   colorId: string | null;
   effectiveColorHex: string;
   status: EventStatus;
+  visibility: EventVisibility;
+  transparency: EventTransparency;
   rrule: string | null;
   isRecurring: boolean;
   isException: boolean;
@@ -271,6 +275,8 @@ export interface CreateEventInput {
   attendees?: AttendeeInput[];
   createMeet?: boolean;
   sendUpdates?: SendUpdates;
+  visibility?: EventVisibility;
+  transparency?: EventTransparency;
 }
 
 export interface UpdateEventInput {
@@ -295,6 +301,8 @@ export interface UpdateEventInput {
   attendees?: AttendeeInput[];
   createMeet?: boolean;
   sendUpdates?: SendUpdates;
+  visibility?: EventVisibility;
+  transparency?: EventTransparency;
 }
 
 export interface UpdateCalendarInput {

@@ -61,6 +61,8 @@ pub fn build_event_instance(
         color_id: ev.color_id.clone(),
         effective_color_hex,
         status: ev.status,
+        visibility: ev.visibility.clone(),
+        transparency: ev.transparency.clone(),
         rrule: ev.rrule.clone(),
         is_recurring,
         is_exception,

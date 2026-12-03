@@ -454,6 +454,21 @@ pub struct EventRecord {
     pub deleted_at: Option<String>,
 }
 
+pub fn normalize_visibility(v: Option<&str>) -> String {
+    match v {
+        Some("public") => "public".to_string(),
+        Some("private") => "private".to_string(),
+        _ => "default".to_string(),
+    }
+}
+
+pub fn normalize_transparency(v: Option<&str>) -> String {
+    match v {
+        Some("transparent") => "transparent".to_string(),
+        _ => "opaque".to_string(),
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EventInstance {
@@ -472,6 +487,8 @@ pub struct EventInstance {
     pub color_id: Option<String>,
     pub effective_color_hex: String,
     pub status: EventStatus,
+    pub visibility: String,
+    pub transparency: String,
     pub rrule: Option<String>,
     pub is_recurring: bool,
     pub is_exception: bool,
@@ -838,6 +855,8 @@ pub struct CreateEventInput {
     pub attendees: Option<Vec<AttendeeInput>>,
     pub create_meet: Option<bool>,
     pub send_updates: Option<SendUpdates>,
+    pub visibility: Option<String>,
+    pub transparency: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -864,6 +883,8 @@ pub struct UpdateEventInput {
     pub attendees: Option<Vec<AttendeeInput>>,
     pub create_meet: Option<bool>,
     pub send_updates: Option<SendUpdates>,
+    pub visibility: Option<String>,
+    pub transparency: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

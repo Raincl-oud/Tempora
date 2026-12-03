@@ -5,8 +5,8 @@ use uuid::Uuid;
 
 use crate::db::{NewSyncQueueOp, SyncQueueAction, SyncQueueEntity};
 use crate::models::{
-    AppError, Attendee, EditScope, EventRecord, EventStatus, Provenance, RsvpStatus, SendUpdates,
-    UpdateEventInput,
+    normalize_transparency, normalize_visibility, AppError, Attendee, EditScope, EventRecord,
+    EventStatus, Provenance, RsvpStatus, SendUpdates, UpdateEventInput,
 };
 use crate::recurrence::expander::{build_rrule_set, canonical_start_key, parse_rfc3339_utc};
 use crate::recurrence::reminders::validate_reminders;
@@ -74,7 +74,9 @@ fn check_edit_permission(ev: &EventRecord, input: &UpdateEventInput) -> Result<(
         || input.rrule.is_some()
         || input.clear_rrule == Some(true)
         || input.attendees.is_some()
-        || input.create_meet == Some(true);
+        || input.create_meet == Some(true)
+        || input.visibility.is_some()
+        || input.transparency.is_some();
     if touches_schedule {
         return Err(AppError::forbidden(
             "Only organizer can modify schedule or details of this event",
@@ -165,6 +167,12 @@ fn apply_update_fields(ev: &mut EventRecord, input: &UpdateEventInput, now_iso: 
     }
     if let Some(su) = input.send_updates {
         ev.pending_send_updates = Some(su);
+    }
+    if let Some(vis) = &input.visibility {
+        ev.visibility = normalize_visibility(Some(vis));
+    }
+    if let Some(trans) = &input.transparency {
+        ev.transparency = normalize_transparency(Some(trans));
     }
     ev.updated_at = now_iso.to_string();
     Ok(())

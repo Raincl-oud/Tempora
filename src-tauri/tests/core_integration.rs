@@ -17,13 +17,15 @@ use gcalender_lib::google::sync_worker::{
     restore_conflict, SyncEndpoints, SyncEngine,
 };
 use gcalender_lib::models::{
-    AccessRole, AppErrorCode, Attendee, AttendeeInput, CalendarRecord, EditScope, EventRecord,
-    EventStatus, MeetingProvider, OAuthConnectionState, Provenance, ReminderMethod, ReminderRule,
-    RsvpStatus, SendUpdates, TaskListRecord, TaskRecord, TaskStatus, UpdateEventInput,
+    normalize_transparency, normalize_visibility, AccessRole, AppErrorCode, Attendee,
+    AttendeeInput, CalendarRecord, EditScope, EventRecord, EventStatus, MeetingProvider,
+    OAuthConnectionState, Provenance, ReminderMethod, ReminderRule, RsvpStatus, SendUpdates,
+    TaskListRecord, TaskRecord, TaskStatus, UpdateEventInput,
 };
 use gcalender_lib::recurrence::{
-    expand_events, extract_meeting_url, infer_platform_label, plan_event_delete, plan_event_rsvp,
-    plan_event_update, resolve_effective_reminders, resolve_popup_triggers, validate_reminders,
+    build_event_instance, expand_events, extract_meeting_url, infer_platform_label,
+    plan_event_delete, plan_event_rsvp, plan_event_update, resolve_effective_reminders,
+    resolve_popup_triggers, validate_reminders,
 };
 
 fn sample_calendar(id: &str, summary: &str, default_reminders: Vec<ReminderRule>, all_day: Vec<ReminderRule>) -> CalendarRecord {
@@ -584,6 +586,8 @@ fn recurrence_splitter_offline_this_and_following_creates_chained_queue_and_enfo
         attendees: None,
         create_meet: Some(true),
         send_updates: Some(SendUpdates::All),
+        visibility: None,
+        transparency: None,
     };
 
     let plan = plan_event_update(
@@ -653,6 +657,8 @@ fn recurrence_splitter_offline_this_and_following_creates_chained_queue_and_enfo
             attendees: None,
             create_meet: None,
             send_updates: None,
+            visibility: None,
+            transparency: None,
         },
         "2026-12-02T00:00:00Z",
     );
@@ -859,6 +865,8 @@ async fn google_sync_flushes_chained_split_series_and_remaps_ids_before_reparent
             attendees: None,
             create_meet: Some(true),
             send_updates: Some(SendUpdates::All),
+            visibility: None,
+            transparency: None,
         },
         "2026-12-10T00:00:00Z",
     ).unwrap();
@@ -1279,6 +1287,8 @@ async fn verifier_regression_blocked_txn_group_never_executes_subsequent_steps_a
             attendees: None,
             create_meet: None,
             send_updates: None,
+            visibility: None,
+            transparency: None,
         },
         "2026-12-02T00:00:00Z",
     )
@@ -1469,6 +1479,8 @@ fn verifier_regression_google_api_organizer_reminders_patch_clear_attendees_and_
             attendees: None,
             create_meet: None,
             send_updates: None,
+            visibility: None,
+            transparency: None,
         },
         "2026-12-02T00:00:00Z",
     );
@@ -1530,6 +1542,8 @@ fn verifier_regression_google_api_organizer_reminders_patch_clear_attendees_and_
             ]),
             create_meet: None,
             send_updates: None,
+            visibility: None,
+            transparency: None,
         },
         "2026-12-02T01:00:00Z",
     )
@@ -1596,6 +1610,8 @@ fn verifier_regression_google_api_organizer_reminders_patch_clear_attendees_and_
             attendees: None,
             create_meet: None,
             send_updates: None,
+            visibility: None,
+            transparency: None,
         },
         "2026-12-02T00:00:00Z",
     )
@@ -1662,6 +1678,132 @@ async fn verifier_regression_8digit_exdate_demo_wiped_suppression_migrate_no_tas
     let err = engine.pull_all("revoked_tok", None, Utc::now()).await.unwrap_err();
     assert_eq!(err.code, AppErrorCode::Auth);
 }
+
+#[test]
+fn batch2_visibility_and_transparency_round_trip() {
+    assert_eq!(normalize_visibility(Some("public")), "public");
+    assert_eq!(normalize_visibility(Some("private")), "private");
+    assert_eq!(normalize_visibility(Some("bogus")), "default");
+    assert_eq!(normalize_visibility(None), "default");
+
+    assert_eq!(normalize_transparency(Some("transparent")), "transparent");
+    assert_eq!(normalize_transparency(Some("opaque")), "opaque");
+    assert_eq!(normalize_transparency(Some("bogus")), "opaque");
+    assert_eq!(normalize_transparency(None), "opaque");
+
+    let cal = sample_calendar("cal_v", "Work", vec![], vec![]);
+    let mut ev = sample_event(
+        "ev_vis",
+        "cal_v",
+        "Private Focus Block",
+        "2026-12-03T09:00:00Z",
+        "2026-12-03T10:00:00Z",
+    );
+    ev.visibility = "private".to_string();
+    ev.transparency = "transparent".to_string();
+
+    let inst = build_event_instance(&ev, Some(&cal), false, false);
+    assert_eq!(inst.visibility, "private");
+    assert_eq!(inst.transparency, "transparent");
+
+    let post_json = event_to_google_json(&ev, false);
+    assert_eq!(post_json["visibility"], "private");
+    assert_eq!(post_json["transparency"], "transparent");
+
+    let plan = plan_event_update(
+        &ev,
+        None,
+        &[],
+        &UpdateEventInput {
+            event_id: "ev_vis".to_string(),
+            scope: EditScope::All,
+            instance_start: None,
+            calendar_id: None,
+            summary: None,
+            description: None,
+            location: None,
+            start_at: None,
+            end_at: None,
+            start_tz: None,
+            end_tz: None,
+            is_all_day: None,
+            color_id: None,
+            clear_color_id: None,
+            rrule: None,
+            clear_rrule: None,
+            use_default_reminders: None,
+            reminders_overrides: None,
+            attendees: None,
+            create_meet: None,
+            send_updates: None,
+            visibility: Some("public".to_string()),
+            transparency: Some("opaque".to_string()),
+        },
+        "2026-12-03T00:00:00Z",
+    )
+    .unwrap();
+    let updated = &plan.upsert_events[0];
+    assert_eq!(updated.visibility, "public");
+    assert_eq!(updated.transparency, "opaque");
+
+    let patch_json = event_to_google_patch_json(updated, false);
+    assert_eq!(patch_json["visibility"], "public");
+    assert_eq!(patch_json["transparency"], "opaque");
+
+    let parsed = parse_google_event_json(
+        &serde_json::json!({
+            "id": "g_vis_1",
+            "summary": "Public Free",
+            "start": { "dateTime": "2026-12-03T09:00:00Z", "timeZone": "UTC" },
+            "end": { "dateTime": "2026-12-03T10:00:00Z", "timeZone": "UTC" },
+            "visibility": "private",
+            "transparency": "transparent"
+        }),
+        "cal_v",
+        "UTC",
+    )
+    .unwrap();
+    assert_eq!(parsed.visibility, "private");
+    assert_eq!(parsed.transparency, "transparent");
+
+    // Non-organizer cannot mutate visibility/transparency
+    let mut guest_ev = ev;
+    guest_ev.is_organizer = false;
+    guest_ev.guests_can_modify = false;
+    let blocked = plan_event_update(
+        &guest_ev,
+        None,
+        &[],
+        &UpdateEventInput {
+            event_id: "ev_vis".to_string(),
+            scope: EditScope::All,
+            instance_start: None,
+            calendar_id: None,
+            summary: None,
+            description: None,
+            location: None,
+            start_at: None,
+            end_at: None,
+            start_tz: None,
+            end_tz: None,
+            is_all_day: None,
+            color_id: None,
+            clear_color_id: None,
+            rrule: None,
+            clear_rrule: None,
+            use_default_reminders: None,
+            reminders_overrides: None,
+            attendees: None,
+            create_meet: None,
+            send_updates: None,
+            visibility: Some("public".to_string()),
+            transparency: None,
+        },
+        "2026-12-03T00:00:00Z",
+    );
+    assert!(blocked.is_err());
+}
+
 
 #[test]
 fn app_settings_patch_clears_header_title_on_explicit_null_and_empty_but_preserves_on_omit() {

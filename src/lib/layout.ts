@@ -13,11 +13,20 @@ export interface PackedTimedEvent {
   leftPct: number;
   widthPct: number;
   hasConflict: boolean;
+  stackDepth: number;
+  zIndex: number;
+  isStacked: boolean;
 }
+
+const STAGGER_THRESHOLD_MINUTES = 30;
+const STAGGER_STEP_PCT = 10;
+const MAX_STAGGER_LEFT_PCT = 42;
+const MAX_NEAR_WAVE_BASE_LEFT_PCT = 28;
+const BASE_Z_INDEX = 10;
 
 /**
  * Packs overlapping timed events onto a single day's 24-hour grid using
- * connected-component clustering and Google Calendar column expansion.
+ * connected-component clustering and Google Calendar-style stacked cascading cards.
  */
 export function packTimedEventsForDay(
   events: EventInstance[],
@@ -89,7 +98,7 @@ export function packTimedEventsForDay(
   const packed: PackedTimedEvent[] = [];
 
   for (const cluster of clusters) {
-    // Greedy column placement
+    // Greedy column placement for col / totalCols / spanCols metadata
     const colEndTimes: number[] = [];
     const placed: { seg: Segment; col: number }[] = [];
 
@@ -110,11 +119,26 @@ export function packTimedEventsForDay(
     }
 
     const totalCols = Math.max(1, colEndTimes.length);
-    const hasConflict = totalCols > 1;
+    const hasConflict = cluster.length > 1;
 
-    // Expand rightward into free adjacent columns where possible
-    for (const item of placed) {
-      let span = 1;
+    interface CascadedItem {
+      seg: Segment;
+      col: number;
+      spanCols: number;
+      idxInCluster: number;
+      stackDepth: number;
+      waveBaseDepth: number;
+      leftPct: number;
+      widthPct: number;
+      zIndex: number;
+      isStacked: boolean;
+    }
+
+    const cascaded: CascadedItem[] = [];
+
+    for (let idxInCluster = 0; idxInCluster < placed.length; idxInCluster++) {
+      const item = placed[idxInCluster];
+      let spanCols = 1;
       for (let nextCol = item.col + 1; nextCol < totalCols; nextCol++) {
         const blocked = placed.some(
           (other) =>
@@ -124,25 +148,117 @@ export function packTimedEventsForDay(
             other.seg.visualEndMin > item.seg.startMin,
         );
         if (blocked) break;
-        span++;
+        spanCols++;
       }
 
-      const colWidth = 100 / totalCols;
-      const topPct = (item.seg.startMin / 1440) * 100;
-      const heightPct = ((item.seg.visualEndMin - item.seg.startMin) / 1440) * 100;
+      const seg = item.seg;
+      const activePreds = cascaded.filter(
+        (other) => other.seg.startMin <= seg.startMin && other.seg.visualEndMin > seg.startMin,
+      );
+
+      if (activePreds.length === 0) {
+        cascaded.push({
+          seg,
+          col: item.col,
+          spanCols,
+          idxInCluster,
+          stackDepth: 0,
+          waveBaseDepth: 0,
+          leftPct: 0,
+          widthPct: 100,
+          zIndex: BASE_Z_INDEX + idxInCluster,
+          isStacked: false,
+        });
+        continue;
+      }
+
+      const nearPreds = activePreds.filter(
+        (other) => seg.startMin - other.seg.startMin < STAGGER_THRESHOLD_MINUTES,
+      );
+
+      if (nearPreds.length === 0) {
+        const maxActiveDepth = Math.max(...activePreds.map((other) => other.stackDepth));
+        const stackDepth = maxActiveDepth + 1;
+        const leftPct = Math.min(MAX_STAGGER_LEFT_PCT, stackDepth * STAGGER_STEP_PCT);
+        const widthPct = 100 - leftPct;
+
+        cascaded.push({
+          seg,
+          col: item.col,
+          spanCols,
+          idxInCluster,
+          stackDepth,
+          waveBaseDepth: stackDepth,
+          leftPct,
+          widthPct,
+          zIndex: BASE_Z_INDEX + idxInCluster,
+          isStacked: true,
+        });
+        continue;
+      }
+
+      const earlierAncestors = activePreds.filter(
+        (other) => seg.startMin - other.seg.startMin >= STAGGER_THRESHOLD_MINUTES,
+      );
+      const activeBaseDepth =
+        earlierAncestors.length > 0
+          ? Math.max(...earlierAncestors.map((other) => other.stackDepth)) + 1
+          : 0;
+      const inheritedBaseDepth = Math.max(0, ...nearPreds.map((other) => other.waveBaseDepth));
+      const baseDepth = Math.max(activeBaseDepth, inheritedBaseDepth);
+      const baseLeft = Math.min(MAX_NEAR_WAVE_BASE_LEFT_PCT, baseDepth * STAGGER_STEP_PCT);
+      const avail = 100 - baseLeft;
+
+      const currentEntry: CascadedItem = {
+        seg,
+        col: item.col,
+        spanCols,
+        idxInCluster,
+        stackDepth: baseDepth,
+        waveBaseDepth: baseDepth,
+        leftPct: baseLeft,
+        widthPct: avail,
+        zIndex: BASE_Z_INDEX + idxInCluster,
+        isStacked: baseDepth > 0,
+      };
+      cascaded.push(currentEntry);
+
+      const wave = [...nearPreds, currentEntry].sort((a, b) => a.idxInCluster - b.idxInCluster);
+      const groupSize = wave.length;
+      const step = avail / groupSize;
+
+      for (let groupIdx = 0; groupIdx < groupSize; groupIdx++) {
+        const member = wave[groupIdx];
+        const cardLeft = baseLeft + groupIdx * (step * 0.82);
+        const cardWidth = Math.min(100 - cardLeft, Math.max(avail * 0.56, step * 1.18));
+        member.leftPct = cardLeft;
+        member.widthPct = cardWidth;
+        member.zIndex = BASE_Z_INDEX + member.idxInCluster;
+        member.stackDepth = baseDepth + groupIdx;
+        member.waveBaseDepth = baseDepth;
+        member.isStacked = member.stackDepth > 0 || groupIdx > 0;
+      }
+    }
+
+    for (const c of cascaded) {
+      const topPct = (c.seg.startMin / 1440) * 100;
+      const heightPct = ((c.seg.visualEndMin - c.seg.startMin) / 1440) * 100;
 
       packed.push({
-        event: item.seg.event,
-        startMinutes: item.seg.startMin,
-        endMinutes: item.seg.endMin,
+        event: c.seg.event,
+        startMinutes: c.seg.startMin,
+        endMinutes: c.seg.endMin,
         topPct,
         heightPct,
-        col: item.col,
+        col: c.col,
         totalCols,
-        spanCols: span,
-        leftPct: item.col * colWidth,
-        widthPct: span * colWidth,
+        spanCols: c.spanCols,
+        leftPct: c.leftPct,
+        widthPct: c.widthPct,
         hasConflict,
+        stackDepth: c.stackDepth,
+        zIndex: c.zIndex,
+        isStacked: c.isStacked,
       });
     }
   }

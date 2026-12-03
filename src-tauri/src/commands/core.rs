@@ -24,12 +24,12 @@ use crate::google::sync_worker::{
 };
 use crate::google::tasks_api::{TasksApiClient, GOOGLE_TASKS_API_BASE};
 use crate::models::{
-    AccessRole, AppError, AppSettings, AppSettingsPatch, Attendee, BootstrapStateDto,
-    CalendarRecord, CreateEventInput, CreateTaskInput, DataChangedPayload, DiscardResultDto,
-    EditScope, EventInstance, EventRecord, EventStatus, FtsSearchResult, MigrationResultDto,
-    OAuthConnectionState, OAuthStatusDto, Provenance, RsvpStatus, SendUpdates, SyncConflictDto,
-    SyncStatusDto, TaskListRecord, TaskRecord, TaskStatus, UpdateCalendarInput, UpdateEventInput,
-    UpdateTaskInput,
+    normalize_transparency, normalize_visibility, AccessRole, AppError, AppSettings,
+    AppSettingsPatch, Attendee, BootstrapStateDto, CalendarRecord, CreateEventInput,
+    CreateTaskInput, DataChangedPayload, DiscardResultDto, EditScope, EventInstance, EventRecord,
+    EventStatus, FtsSearchResult, MigrationResultDto, OAuthConnectionState, OAuthStatusDto,
+    Provenance, RsvpStatus, SendUpdates, SyncConflictDto, SyncStatusDto, TaskListRecord,
+    TaskRecord, TaskStatus, UpdateCalendarInput, UpdateEventInput, UpdateTaskInput,
 };
 use crate::recurrence::{
     build_event_instance, expand_events, plan_event_delete, plan_event_rsvp, plan_event_update,
@@ -241,8 +241,8 @@ pub async fn create_event(
         is_all_day: input.is_all_day,
         color_id: input.color_id,
         status: EventStatus::Confirmed,
-        visibility: "default".to_string(),
-        transparency: "opaque".to_string(),
+        visibility: normalize_visibility(input.visibility.as_deref()),
+        transparency: normalize_transparency(input.transparency.as_deref()),
         rrule,
         exdate: Vec::new(),
         rdate: Vec::new(),
