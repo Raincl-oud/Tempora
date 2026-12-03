@@ -649,7 +649,7 @@
       </div>
     </div>
 
-    <main class="min-w-0 flex-1 overflow-hidden">
+    <main class="relative z-0 isolate min-w-0 flex-1 overflow-hidden">
       {#key `${appStore.currentView}-${appStore.navTransitionKey}`}
         <div class="h-full {viewSlideClass}">
           {#if appStore.currentView === 'day'}
@@ -729,10 +729,7 @@
       initialEnd={quickCreate.end}
       initialAllDay={quickCreate.allDay}
       anchorRect={quickCreate.anchorRect}
-      onDraftChange={(slot) => {
-        draftSlot =
-          appStore.currentView === 'day' || appStore.currentView === 'week' ? slot : null;
-      }}
+      onDraftChange={(slot) => (draftSlot = slot)}
       onClose={closeQuickCreate}
       onSaved={() => {
         closeQuickCreate();

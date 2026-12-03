@@ -160,11 +160,11 @@
 </script>
 
 <header
-  class="relative z-30 flex h-[68px] min-h-[68px] shrink-0 items-center justify-between gap-2 border-b px-4 py-2.5 select-none"
+  class="relative z-30 flex h-[68px] min-h-[68px] shrink-0 items-center justify-between gap-1 border-b px-2.5 py-2.5 select-none sm:gap-2 sm:px-4"
   style="background-color: var(--bg-surface); border-color: var(--border-subtle);"
 >
   <!-- Left: Sidebar toggle, Editable Header Name, Today, Nav, Period Title -->
-  <div class="flex min-w-0 shrink-0 items-center gap-1.5 sm:gap-2">
+  <div class="flex min-w-0 shrink-0 items-center gap-1 sm:gap-1.5">
     <button
       type="button"
       onclick={onToggleLeftSidebar}
@@ -220,7 +220,7 @@
       type="button"
       onclick={() => appStore.jumpToday()}
       title="T"
-      class="gm3-pressable gm3-hover-surface instant-surface h-9 shrink-0 rounded-full border px-3 text-[13px] font-medium md:px-3.5"
+      class="gm3-pressable gm3-hover-surface instant-surface h-9 shrink-0 rounded-full border px-2.5 text-[13px] font-medium md:px-3.5"
       style="border-color: var(--border-subtle); color: var(--text-primary); background-color: var(--bg-elevated);"
     >
       {d.common.today}
@@ -232,7 +232,7 @@
         onclick={() => appStore.stepPeriod(-1)}
         title={d.topbar.prevPeriod}
         aria-label={d.topbar.prevPeriod}
-        class="gm3-pressable gm3-hover-surface instant-surface flex h-9 w-8 items-center justify-center rounded-full sm:w-9"
+        class="gm3-pressable gm3-hover-surface instant-surface flex h-9 w-8 items-center justify-center rounded-full lg:w-9"
         style="color: var(--text-secondary);"
       >
         <ChevronLeft size={19} />
@@ -242,7 +242,7 @@
         onclick={() => appStore.stepPeriod(1)}
         title={d.topbar.nextPeriod}
         aria-label={d.topbar.nextPeriod}
-        class="gm3-pressable gm3-hover-surface instant-surface flex h-9 w-8 items-center justify-center rounded-full sm:w-9"
+        class="gm3-pressable gm3-hover-surface instant-surface flex h-9 w-8 items-center justify-center rounded-full lg:w-9"
         style="color: var(--text-secondary);"
       >
         <ChevronRight size={19} />
@@ -250,7 +250,7 @@
     </div>
 
     <h1
-      class="tabular-nums max-w-[110px] truncate text-[19px] font-medium sm:max-w-[136px] sm:text-[21px] md:max-w-[180px] lg:max-w-[230px] xl:max-w-none"
+      class="tabular-nums max-w-[100px] truncate text-[18px] font-medium sm:max-w-[116px] sm:text-[20px] md:max-w-[140px] lg:max-w-[210px] xl:max-w-none xl:text-[21px]"
       style="color: var(--text-primary);"
     >
       {periodTitle}
@@ -258,7 +258,7 @@
   </div>
 
   <!-- Center: Full-Width Inline Search Bar + Anchored SearchDropdown -->
-  <div class="min-w-[160px] flex-1 px-3 sm:px-5 lg:px-7">
+  <div class="min-w-[120px] flex-1 px-1 sm:px-2 lg:px-6">
     <div bind:this={searchWrapEl} class="relative w-full">
       <div
         class="flex h-10 w-full items-center gap-2 rounded-full border px-3.5"
@@ -324,14 +324,14 @@
   </div>
 
   <!-- Right: Conflict/Sync, View Dropdown, Density, Tasks, Settings -->
-  <div class="flex shrink-0 items-center gap-1 sm:gap-1.5">
+  <div class="flex shrink-0 items-center gap-1 lg:gap-1.5">
     <!-- Open Conflicts Badge -->
     {#if appStore.openConflicts.length > 0}
       <button
         type="button"
         onclick={onOpenSettings}
         title={fmt(d.topbar.openConflicts, { n: appStore.openConflicts.length })}
-        class="gm3-pressable tabular-nums flex h-9 items-center gap-1.5 rounded-full border px-2.5 text-[12px] font-medium"
+        class="gm3-pressable tabular-nums flex h-9 items-center gap-1 rounded-full border px-2 text-[12px] font-medium xl:gap-1.5 xl:px-2.5"
         style="background-color: var(--warning-bg); border-color: var(--warning-border); color: var(--warning);"
       >
         <AlertTriangle size={14} />
@@ -348,7 +348,7 @@
       onclick={() => appStore.syncNow()}
       title={d.topbar.syncNow}
       aria-label={d.topbar.syncNow}
-      class="gm3-pressable gm3-hover-surface flex h-9 min-w-9 items-center justify-center gap-1.5 rounded-full px-2 text-[12px]"
+      class="gm3-pressable gm3-hover-surface flex h-9 min-w-8 items-center justify-center gap-1 rounded-full px-1.5 text-[12px] sm:min-w-9 sm:px-2"
       style="color: {appStore.sync.state === 'error'
         ? 'var(--danger)'
         : appStore.sync.state === 'offline'
@@ -383,6 +383,7 @@
       pillTrigger={true}
       align="right"
       menuWidth="176px"
+      triggerClass="px-2.5 sm:px-3"
       ariaLabel={d.topbar.viewMenuLabel}
       value={appStore.currentView}
       options={viewDropdownOptions}
@@ -394,11 +395,11 @@
       type="button"
       onclick={toggleDensity}
       title={`${d.topbar.densityLabel}: ${appStore.settings.density === 'compact' ? d.topbar.densityCompact : d.topbar.densityComfortable}`}
-      class="gm3-pressable gm3-hover-surface hidden h-9 items-center gap-1.5 rounded-full border px-3 text-[12px] md:flex"
+      class="gm3-pressable gm3-hover-surface hidden h-9 items-center gap-1.5 rounded-full border px-2.5 text-[12px] lg:flex xl:px-3"
       style="border-color: var(--border-subtle); color: var(--text-secondary); background-color: var(--bg-elevated);"
     >
       <Rows3 size={14} />
-      <span class="hidden lg:inline">
+      <span class="hidden xl:inline">
         {appStore.settings.density === 'compact'
           ? d.topbar.densityCompact
           : d.topbar.densityComfortable}

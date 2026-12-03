@@ -74,12 +74,14 @@
     initialEnd: Date;
     initialAllDay?: boolean;
     anchorRect: DOMRect | null;
-    onDraftChange?: (slot: {
-      start: Date;
-      end: Date;
-      summary: string;
-      colorHex: string;
-    }) => void;
+    onDraftChange?: (
+      slot: {
+        start: Date;
+        end: Date;
+        summary: string;
+        colorHex: string;
+      } | null,
+    ) => void;
     onClose: () => void;
     onSaved: (ev: EventInstance) => void;
     onTaskSaved?: () => void;
@@ -363,7 +365,12 @@
     const curEndTime = endTime;
     const curHex = activeColorHex;
 
-    if (curTab !== 'event' || !curStartDate) return;
+    if (curTab !== 'event' || curAllDay || !curStartDate) {
+      untrack(() => {
+        onDraftChange?.(null);
+      });
+      return;
+    }
     const s = parseYmd(curStartDate);
     let e: Date;
     if (curAllDay) {
@@ -502,14 +509,16 @@
       if (!targetList) return;
       saving = true;
       try {
-        await appStore.createTask({
+        const created = await appStore.createTask({
           taskListId: targetList,
           title: summary.trim(),
           notes: taskNotes.trim() || undefined,
           dueDate: taskDueDate || null,
         });
-        onTaskSaved?.();
-        onClose();
+        if (created) {
+          if (onTaskSaved) onTaskSaved();
+          else onClose();
+        }
       } finally {
         saving = false;
       }

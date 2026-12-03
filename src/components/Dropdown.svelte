@@ -345,11 +345,11 @@
   onkeydown={handleTriggerKeyDown}
   class="gm3-pressable gm3-hover-surface inline-flex items-center justify-between gap-2 border text-left font-medium disabled:cursor-not-allowed disabled:opacity-55 {pillTrigger
     ? size === 'sm'
-      ? 'h-8 rounded-full px-3 text-[12px]'
-      : 'h-9 rounded-full px-3.5 text-[13px]'
+      ? `h-8 rounded-full ${triggerClass.includes('px-') ? '' : 'px-3'} text-[12px]`
+      : `h-9 rounded-full ${triggerClass.includes('px-') ? '' : 'px-3.5'} text-[13px]`
     : size === 'sm'
-      ? 'h-8 rounded-lg px-2.5 text-[12px]'
-      : 'h-9 rounded-lg px-2.5 text-[13px]'} {fullWidth ? 'w-full' : ''} {triggerClass.includes('bg-')
+      ? `h-8 rounded-lg ${triggerClass.includes('px-') ? '' : 'px-2.5'} text-[12px]`
+      : `h-9 rounded-lg ${triggerClass.includes('px-') ? '' : 'px-2.5'} text-[13px]`} {fullWidth ? 'w-full' : ''} {triggerClass.includes('bg-')
     ? ''
     : pillTrigger
       ? 'bg-[var(--bg-elevated)]'

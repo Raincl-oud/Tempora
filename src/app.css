@@ -493,7 +493,7 @@ select {
 /* Active Event Highlight & Floating Preview / Context Menu */
 .gm3-event-active {
   box-shadow: 0 0 0 2px var(--accent), var(--shadow-md) !important;
-  z-index: 25 !important;
+  z-index: 25;
 }
 
 .gm3-floating-preview {
