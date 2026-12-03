@@ -1,8 +1,15 @@
 # Version Tracker
 
-Current: **0.19.4**
+Current: **0.25.4**
 
 ## History
+- 2026-12-03 | **0.25.4** (from 0.19.4) | `+0M +6m +0f` | Updated code/application
+  - `minor`: Redesign seluruh dropdown menu bergaya Antigravity dengan indikator centang aktif, efek hover, dan animasi buka-tutup
+  - `minor`: Interaksi klik & drag slot kalender dengan blok preview durasi dan popup Quick Create bergaya Google Calendar
+  - `minor`: Tampilan pengaturan event ringkas (collapsed/compact by default) dan urutan field ala Google Calendar pada popup editor
+  - `minor`: Layout event berpotongan bergaya menumpuk (stacked/cascading) dengan celah pemisah visual
+  - `minor`: Perbesar tinggi header aplikasi dan baris tanggal kalender agar lebih lega
+  - `minor`: Perlebar search bar memanjang full-width di kontainer header dengan buffer kiri-kanan rapi
 - 2026-12-03 | **0.19.4** (from 0.8.0) | `+0M +11m +4f` | Updated code/application
   - `minor`: Custom nama header aplikasi melalui inline click-to-edit dan Settings (sinkron dengan title window)
   - `minor`: Hasil pencarian anchored dropdown tepat di bawah search bar (menggantikan command modal penuh)
