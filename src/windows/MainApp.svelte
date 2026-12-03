@@ -11,6 +11,9 @@
   import EventPreviewPopover from '../components/EventPreviewPopover.svelte';
   import EventContextMenu from '../components/EventContextMenu.svelte';
   import EventDetailDrawer from '../components/EventDetailDrawer.svelte';
+  import EventQuickCreatePopover, {
+    type EventEditorDraft,
+  } from '../components/EventQuickCreatePopover.svelte';
   import EventEditorModal from '../components/EventEditorModal.svelte';
   import CalendarReminderModal from '../components/CalendarReminderModal.svelte';
   import TasksSidebar from '../components/TasksSidebar.svelte';
@@ -41,6 +44,18 @@
   // Active overlays & Floating Event Preview + Context Menu
   let previewEvent = $state<EventInstance | null>(null);
   let previewAnchorRect = $state<DOMRect | null>(null);
+  let quickCreate = $state<{
+    start: Date;
+    end: Date;
+    allDay: boolean;
+    anchorRect: DOMRect | null;
+  } | null>(null);
+  let draftSlot = $state<{
+    start: Date;
+    end: Date;
+    summary: string;
+    colorHex: string;
+  } | null>(null);
   let contextMenu = $state<{ event: EventInstance; x: number; y: number } | null>(null);
 
   let selectedEvent = $state<EventInstance | null>(null);
@@ -49,6 +64,7 @@
   let editorExisting = $state<EventInstance | null>(null);
   let editorInitialStart = $state<Date | null>(null);
   let editorInitialEnd = $state<Date | null>(null);
+  let editorDraft = $state<EventEditorDraft | null>(null);
 
   let calendarRemModal = $state<CalendarRecord | null>(null);
   let settingsOpen = $state(false);
@@ -130,19 +146,23 @@
     };
 
     const onPointerDown = (e: PointerEvent) => {
-      if (!previewEvent) return;
+      if (!previewEvent && !quickCreate) return;
       const target = e.target as HTMLElement | null;
       if (!target) return;
       if (
         target.closest('[data-event-preview]') ||
         target.closest('[data-event-card]') ||
-        target.closest('[data-event-context-menu]')
+        target.closest('[data-event-context-menu]') ||
+        target.closest('[data-quick-create-popover]') ||
+        target.closest('[data-draft-slot]') ||
+        target.closest('[data-ag-dropdown]')
       ) {
         return;
       }
       resetSuppressedDismiss();
       suppressedSlotDismiss = true;
-      closePreview();
+      if (previewEvent) closePreview();
+      if (quickCreate) closeQuickCreate();
       const onCaptureClick = () => {
         setTimeout(resetSuppressedDismiss, 0);
       };
@@ -160,6 +180,7 @@
       }
 
       if (e.key === 'Escape') {
+        if (e.defaultPrevented) return;
         if (contextMenu) {
           contextMenu = null;
           return;
@@ -182,6 +203,11 @@
         }
         if (editorOpen) {
           editorOpen = false;
+          editorDraft = null;
+          return;
+        }
+        if (quickCreate) {
+          closeQuickCreate();
           return;
         }
         if (settingsOpen) {
@@ -207,7 +233,7 @@
         target?.tagName === 'SELECT' ||
         target?.isContentEditable;
       if (inEditable || e.ctrlKey || e.metaKey || e.altKey) return;
-      if (editorOpen || oauthWizardOpen || calendarRemModal) return;
+      if (editorOpen || quickCreate || oauthWizardOpen || calendarRemModal) return;
 
       const key = e.key.toLowerCase();
       if (key === 'c') {
@@ -280,8 +306,14 @@
     });
   }
 
+  function closeQuickCreate() {
+    quickCreate = null;
+    draftSlot = null;
+  }
+
   async function openPreview(ev: EventInstance, anchorRect?: DOMRect) {
     clearDetailCloseTimer();
+    closeQuickCreate();
     contextMenu = null;
     if (selectedEvent) {
       selectedEvent = null;
@@ -304,6 +336,7 @@
 
   function openDetail(ev: EventInstance) {
     clearDetailCloseTimer();
+    closeQuickCreate();
     closePreview();
     contextMenu = null;
     detailClosing = false;
@@ -327,9 +360,11 @@
 
   function openCreateModal(start?: Date, end?: Date) {
     if (slotDismissCheck()) return;
+    closeQuickCreate();
     closePreview();
     contextMenu = null;
     editorExisting = null;
+    editorDraft = null;
     if (start && end) {
       editorInitialStart = start;
       editorInitialEnd = end;
@@ -343,8 +378,48 @@
     editorOpen = true;
   }
 
+  function openQuickCreate(
+    start?: Date,
+    end?: Date,
+    anchorRect?: DOMRect | null,
+    dayAllDay = false,
+  ) {
+    if (slotDismissCheck()) return;
+    clearDetailCloseTimer();
+    closePreview();
+    contextMenu = null;
+    selectedEvent = null;
+    detailClosing = false;
+    editorOpen = false;
+    editorDraft = null;
+    let s: Date;
+    let e: Date;
+    if (start && end) {
+      s = start;
+      e = end;
+    } else {
+      const base = new Date(appStore.selectedDate);
+      const now = new Date();
+      base.setHours(now.getHours() + 1, 0, 0, 0);
+      s = base;
+      e = new Date(base.getTime() + 3600_000);
+    }
+    const colorHex =
+      appStore.primaryCalendar?.backgroundColor ??
+      appStore.calendars[0]?.backgroundColor ??
+      '#1A73E8';
+    quickCreate = {
+      start: s,
+      end: e,
+      allDay: dayAllDay,
+      anchorRect: anchorRect ?? null,
+    };
+    draftSlot = dayAllDay ? null : { start: s, end: e, summary: '', colorHex };
+  }
+
   function openEditModal(ev: EventInstance) {
     clearDetailCloseTimer();
+    closeQuickCreate();
     closePreview();
     contextMenu = null;
     selectedEvent = null;
@@ -352,6 +427,7 @@
     editorExisting = ev;
     editorInitialStart = null;
     editorInitialEnd = null;
+    editorDraft = null;
     editorOpen = true;
   }
 
@@ -396,6 +472,7 @@
     newEndAt: string,
     kind: 'move' | 'resize',
   ) {
+    closeQuickCreate();
     closePreview();
     if (ev.isRecurring) {
       pendingReschedule = { ev, newStartAt, newEndAt, kind };
@@ -434,6 +511,8 @@
                 remindersOverrides: ev.useDefaultReminders
                   ? undefined
                   : ev.remindersOverrides,
+                visibility: ev.visibility,
+                transparency: ev.transparency,
               });
             }
           : undefined,
@@ -442,6 +521,7 @@
   }
 
   function handleDeleteRequest(ev: EventInstance) {
+    closeQuickCreate();
     closePreview();
     contextMenu = null;
     if (ev.isRecurring) {
@@ -486,6 +566,7 @@
     onSelectEvent={(ev) => void openPreview(ev)}
     onCreateEvent={() => openCreateModal()}
     onOpenSettings={() => {
+      closeQuickCreate();
       closePreview();
       settingsOpen = !settingsOpen;
     }}
@@ -575,18 +656,22 @@
             <DayWeekGrid
               daysCount={1}
               selectedEventKey={activeEventKey}
+              {draftSlot}
+              canStartSlotCreate={() => !slotDismissCheck()}
               onSelectEvent={(ev, rect) => void openPreview(ev, rect)}
               onContextEvent={(ev, x, y) => (contextMenu = { event: ev, x, y })}
-              onSlotCreate={(s, e) => openCreateModal(s, e)}
+              onSlotCreate={(s, e, rect) => openQuickCreate(s, e, rect)}
               onRescheduleEvent={handleRescheduleRequest}
             />
           {:else if appStore.currentView === 'week'}
             <DayWeekGrid
               daysCount={7}
               selectedEventKey={activeEventKey}
+              {draftSlot}
+              canStartSlotCreate={() => !slotDismissCheck()}
               onSelectEvent={(ev, rect) => void openPreview(ev, rect)}
               onContextEvent={(ev, x, y) => (contextMenu = { event: ev, x, y })}
-              onSlotCreate={(s, e) => openCreateModal(s, e)}
+              onSlotCreate={(s, e, rect) => openQuickCreate(s, e, rect)}
               onRescheduleEvent={handleRescheduleRequest}
             />
           {:else if appStore.currentView === 'month'}
@@ -594,11 +679,11 @@
               selectedEventKey={activeEventKey}
               onSelectEvent={(ev, rect) => void openPreview(ev, rect)}
               onContextEvent={(ev, x, y) => (contextMenu = { event: ev, x, y })}
-              onDayCreate={(day) => {
+              onDayCreate={(day, rect) => {
                 if (slotDismissCheck()) return;
                 const s = new Date(day.getFullYear(), day.getMonth(), day.getDate(), 9, 0, 0, 0);
                 const e = new Date(s.getTime() + 3600_000);
-                openCreateModal(s, e);
+                openQuickCreate(s, e, rect, true);
               }}
               onJumpToDay={(day) => {
                 appStore.setDate(day);
@@ -634,6 +719,35 @@
       onEdit={openEditModal}
       onDelete={handleDeleteRequest}
       onRsvp={handleRsvp}
+    />
+  {/if}
+
+  <!-- Floating Quick Create Popover (#2) -->
+  {#if quickCreate}
+    <EventQuickCreatePopover
+      initialStart={quickCreate.start}
+      initialEnd={quickCreate.end}
+      initialAllDay={quickCreate.allDay}
+      anchorRect={quickCreate.anchorRect}
+      onDraftChange={(slot) => {
+        draftSlot =
+          appStore.currentView === 'day' || appStore.currentView === 'week' ? slot : null;
+      }}
+      onClose={closeQuickCreate}
+      onSaved={() => {
+        closeQuickCreate();
+      }}
+      onTaskSaved={() => {
+        closeQuickCreate();
+      }}
+      onMoreOptions={(draft) => {
+        closeQuickCreate();
+        editorExisting = null;
+        editorInitialStart = null;
+        editorInitialEnd = null;
+        editorDraft = draft;
+        editorOpen = true;
+      }}
     />
   {/if}
 
@@ -678,11 +792,16 @@
       existing={editorExisting}
       initialStart={editorInitialStart}
       initialEnd={editorInitialEnd}
-      onClose={() => (editorOpen = false)}
+      initialDraft={editorDraft}
+      onClose={() => {
+        editorOpen = false;
+        editorDraft = null;
+      }}
       onSaved={(saved) => {
         clearDetailCloseTimer();
         detailClosing = false;
         editorOpen = false;
+        editorDraft = null;
         selectedEvent = saved;
       }}
       onDeleteRequest={handleDeleteRequest}

@@ -3,8 +3,6 @@
   import {
     AlertTriangle,
     Calendar,
-    Check,
-    ChevronDown,
     ChevronLeft,
     ChevronRight,
     ListTodo,
@@ -18,6 +16,7 @@
   } from 'lucide-svelte';
   import { appStore } from '../lib/stores/app.svelte';
   import { fmt, getWeekDates, i18n } from '../lib/i18n.svelte';
+  import Dropdown, { type DropdownOption } from './Dropdown.svelte';
   import SearchDropdown from './SearchDropdown.svelte';
   import type { CalendarView, EventInstance } from '../lib/types';
 
@@ -77,6 +76,7 @@
   let searchInputEl: HTMLInputElement | undefined = $state();
   let searchWrapEl: HTMLDivElement | undefined = $state();
   let dropdownRef: SearchDropdown | undefined = $state();
+  let viewDropdownRef: Dropdown | undefined = $state();
 
   export function focusSearch() {
     searchOpen = true;
@@ -88,22 +88,15 @@
 
   export function closeMenus() {
     searchOpen = false;
-    viewMenuOpen = false;
     editingHeader = false;
+    viewDropdownRef?.close();
   }
-
-  // Single unified View Switcher dropdown (#3)
-  let viewMenuOpen = $state(false);
-  let viewMenuWrapEl: HTMLDivElement | undefined = $state();
 
   onMount(() => {
     const onPointerDown = (e: PointerEvent) => {
       const target = e.target as Node;
       if (searchOpen && searchWrapEl && !searchWrapEl.contains(target)) {
         searchOpen = false;
-      }
-      if (viewMenuOpen && viewMenuWrapEl && !viewMenuWrapEl.contains(target)) {
-        viewMenuOpen = false;
       }
     };
     window.addEventListener('pointerdown', onPointerDown, true);
@@ -132,16 +125,12 @@
     return `${months[anchor.getMonth()]} ${anchor.getFullYear()}`;
   });
 
-  const viewOptions: { id: CalendarView; label: () => string; keyHint: string }[] = [
-    { id: 'day', label: () => d.topbar.viewDay, keyHint: 'D' },
-    { id: 'week', label: () => d.topbar.viewWeek, keyHint: 'W' },
-    { id: 'month', label: () => d.topbar.viewMonth, keyHint: 'M' },
-    { id: 'agenda', label: () => d.topbar.viewAgenda, keyHint: 'A' },
-  ];
-
-  const activeViewLabel = $derived(
-    viewOptions.find((v) => v.id === appStore.currentView)?.label() ?? d.topbar.viewWeek,
-  );
+  const viewDropdownOptions = $derived<DropdownOption[]>([
+    { value: 'day', label: d.topbar.viewDay, hint: 'D' },
+    { value: 'week', label: d.topbar.viewWeek, hint: 'W' },
+    { value: 'month', label: d.topbar.viewMonth, hint: 'M' },
+    { value: 'agenda', label: d.topbar.viewAgenda, hint: 'A' },
+  ]);
 
   function toggleDensity() {
     const next = appStore.settings.density === 'comfortable' ? 'compact' : 'comfortable';
@@ -171,11 +160,11 @@
 </script>
 
 <header
-  class="relative z-30 flex h-14 shrink-0 items-center justify-between gap-2 border-b px-3 select-none"
+  class="relative z-30 flex h-[68px] min-h-[68px] shrink-0 items-center justify-between gap-2 border-b px-4 py-2.5 select-none"
   style="background-color: var(--bg-surface); border-color: var(--border-subtle);"
 >
   <!-- Left: Sidebar toggle, Editable Header Name, Today, Nav, Period Title -->
-  <div class="flex min-w-0 items-center gap-1.5 sm:gap-2">
+  <div class="flex min-w-0 shrink-0 items-center gap-1.5 sm:gap-2">
     <button
       type="button"
       onclick={onToggleLeftSidebar}
@@ -187,12 +176,12 @@
       <Menu size={19} />
     </button>
 
-    <div class="mr-1 hidden items-center gap-2 sm:flex">
+    <div class="mr-1 hidden items-center gap-2 lg:flex">
       <span
-        class="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg"
+        class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg"
         style="background-color: var(--accent-container); color: var(--on-accent-container);"
       >
-        <Calendar size={16} />
+        <Calendar size={17} />
       </span>
 
       {#if editingHeader}
@@ -211,7 +200,7 @@
             }
           }}
           aria-label={d.settings.headerName}
-          class="h-7 w-36 rounded-md border px-2 text-[15px] font-semibold outline-none"
+          class="h-8 w-36 rounded-md border px-2 text-[15px] font-semibold outline-none"
           style="background-color: var(--bg-elevated); border-color: var(--accent); color: var(--text-primary);"
         />
       {:else}
@@ -231,7 +220,7 @@
       type="button"
       onclick={() => appStore.jumpToday()}
       title="T"
-      class="gm3-pressable gm3-hover-surface instant-surface h-8 shrink-0 rounded-full border px-3.5 text-[13px] font-medium"
+      class="gm3-pressable gm3-hover-surface instant-surface h-9 shrink-0 rounded-full border px-3 text-[13px] font-medium md:px-3.5"
       style="border-color: var(--border-subtle); color: var(--text-primary); background-color: var(--bg-elevated);"
     >
       {d.common.today}
@@ -243,42 +232,41 @@
         onclick={() => appStore.stepPeriod(-1)}
         title={d.topbar.prevPeriod}
         aria-label={d.topbar.prevPeriod}
-        class="gm3-pressable gm3-hover-surface instant-surface flex h-8 w-8 items-center justify-center rounded-full"
+        class="gm3-pressable gm3-hover-surface instant-surface flex h-9 w-8 items-center justify-center rounded-full sm:w-9"
         style="color: var(--text-secondary);"
       >
-        <ChevronLeft size={18} />
+        <ChevronLeft size={19} />
       </button>
       <button
         type="button"
         onclick={() => appStore.stepPeriod(1)}
         title={d.topbar.nextPeriod}
         aria-label={d.topbar.nextPeriod}
-        class="gm3-pressable gm3-hover-surface instant-surface flex h-8 w-8 items-center justify-center rounded-full"
+        class="gm3-pressable gm3-hover-surface instant-surface flex h-9 w-8 items-center justify-center rounded-full sm:w-9"
         style="color: var(--text-secondary);"
       >
-        <ChevronRight size={18} />
+        <ChevronRight size={19} />
       </button>
     </div>
 
     <h1
-      class="tabular-nums truncate text-[17px] font-medium sm:text-[19px]"
+      class="tabular-nums max-w-[110px] truncate text-[19px] font-medium sm:max-w-[136px] sm:text-[21px] md:max-w-[180px] lg:max-w-[230px] xl:max-w-none"
       style="color: var(--text-primary);"
     >
       {periodTitle}
     </h1>
   </div>
 
-  <!-- Right: Anchored Search Input, Conflict/Sync, View Dropdown, Density, Tasks, Settings -->
-  <div class="flex shrink-0 items-center gap-1.5">
-    <!-- Anchored Inline Search Bar + SearchDropdown -->
-    <div bind:this={searchWrapEl} class="relative">
+  <!-- Center: Full-Width Inline Search Bar + Anchored SearchDropdown -->
+  <div class="min-w-[160px] flex-1 px-3 sm:px-5 lg:px-7">
+    <div bind:this={searchWrapEl} class="relative w-full">
       <div
-        class="flex h-8 w-40 items-center gap-1.5 rounded-full border px-2.5 sm:w-56 md:w-64"
+        class="flex h-10 w-full items-center gap-2 rounded-full border px-3.5"
         style="border-color: {searchOpen
           ? 'var(--accent)'
           : 'var(--border-subtle)'}; background-color: var(--bg-elevated);"
       >
-        <Search size={14} class="shrink-0" style="color: var(--text-muted);" />
+        <Search size={16} class="shrink-0" style="color: var(--text-muted);" />
         <input
           bind:this={searchInputEl}
           bind:value={searchQuery}
@@ -291,7 +279,7 @@
           onkeydown={handleSearchKeyDown}
           placeholder={d.common.search}
           aria-label={d.topbar.searchShortcut}
-          class="min-w-0 flex-1 bg-transparent text-[12px] outline-none"
+          class="min-w-0 flex-1 bg-transparent text-[13px] outline-none"
           style="color: var(--text-primary);"
         />
         {#if searchQuery}
@@ -302,10 +290,10 @@
               searchInputEl?.focus();
             }}
             aria-label={d.common.close}
-            class="flex h-4 w-4 shrink-0 items-center justify-center rounded-full"
+            class="flex h-5 w-5 shrink-0 items-center justify-center rounded-full"
             style="color: var(--text-muted);"
           >
-            <X size={12} />
+            <X size={13} />
           </button>
         {:else}
           <kbd
@@ -333,17 +321,24 @@
         />
       {/if}
     </div>
+  </div>
 
+  <!-- Right: Conflict/Sync, View Dropdown, Density, Tasks, Settings -->
+  <div class="flex shrink-0 items-center gap-1 sm:gap-1.5">
     <!-- Open Conflicts Badge -->
     {#if appStore.openConflicts.length > 0}
       <button
         type="button"
         onclick={onOpenSettings}
-        class="gm3-pressable tabular-nums flex h-8 items-center gap-1.5 rounded-full border px-2.5 text-[12px] font-medium"
+        title={fmt(d.topbar.openConflicts, { n: appStore.openConflicts.length })}
+        class="gm3-pressable tabular-nums flex h-9 items-center gap-1.5 rounded-full border px-2.5 text-[12px] font-medium"
         style="background-color: var(--warning-bg); border-color: var(--warning-border); color: var(--warning);"
       >
         <AlertTriangle size={14} />
-        <span>{fmt(d.topbar.openConflicts, { n: appStore.openConflicts.length })}</span>
+        <span class="hidden xl:inline">
+          {fmt(d.topbar.openConflicts, { n: appStore.openConflicts.length })}
+        </span>
+        <span class="xl:hidden">{appStore.openConflicts.length}</span>
       </button>
     {/if}
 
@@ -353,7 +348,7 @@
       onclick={() => appStore.syncNow()}
       title={d.topbar.syncNow}
       aria-label={d.topbar.syncNow}
-      class="gm3-pressable gm3-hover-surface flex h-8 items-center gap-1.5 rounded-full px-2 text-[12px]"
+      class="gm3-pressable gm3-hover-surface flex h-9 min-w-9 items-center justify-center gap-1.5 rounded-full px-2 text-[12px]"
       style="color: {appStore.sync.state === 'error'
         ? 'var(--danger)'
         : appStore.sync.state === 'offline'
@@ -361,12 +356,12 @@
           : 'var(--text-secondary)'};"
     >
       {#if appStore.sync.state === 'offline'}
-        <WifiOff size={15} />
+        <WifiOff size={16} />
       {:else if appStore.sync.state === 'error'}
-        <AlertTriangle size={15} />
+        <AlertTriangle size={16} />
       {:else}
         <RefreshCw
-          size={15}
+          size={16}
           class={appStore.sync.state === 'syncing' && appStore.settings.animationMode !== 'off'
             ? 'gm3-sync-spin'
             : ''}
@@ -382,69 +377,24 @@
       {/if}
     </button>
 
-    <!-- Single Unified View Switcher Dropdown (#3) -->
-    <div bind:this={viewMenuWrapEl} class="relative">
-      <button
-        type="button"
-        aria-haspopup="menu"
-        aria-expanded={viewMenuOpen}
-        aria-label={d.topbar.viewMenuLabel}
-        onclick={() => (viewMenuOpen = !viewMenuOpen)}
-        onkeydown={(e) => {
-          if (e.key === 'Escape') viewMenuOpen = false;
-        }}
-        class="gm3-pressable gm3-hover-surface flex h-8 items-center gap-1.5 rounded-full border px-3 text-[12px] font-medium"
-        style="border-color: var(--border-subtle); background-color: var(--bg-elevated); color: var(--text-primary);"
-      >
-        <span>{activeViewLabel}</span>
-        <ChevronDown
-          size={14}
-          style="transform: rotate({viewMenuOpen ? 180 : 0}deg); transition: transform var(--dur-press) var(--ease-out);"
-        />
-      </button>
-
-      {#if viewMenuOpen}
-        <div
-          role="menu"
-          class="gm3-popover-surface absolute top-full right-0 z-50 mt-1.5 w-44 rounded-xl border p-1"
-          style="--transform-origin: top right; background-color: var(--bg-elevated); border-color: var(--border-subtle); box-shadow: var(--shadow-lg);"
-        >
-          {#each viewOptions as opt (opt.id)}
-            {@const active = appStore.currentView === opt.id}
-            <button
-              type="button"
-              role="menuitemradio"
-              aria-checked={active}
-              onclick={() => {
-                appStore.setView(opt.id);
-                viewMenuOpen = false;
-              }}
-              class="gm3-hover-surface flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-[13px]"
-              style={active
-                ? 'background-color: var(--accent-container); color: var(--on-accent-container); font-weight: 600;'
-                : 'color: var(--text-primary);'}
-            >
-              <span class="flex items-center gap-2">
-                <span class="flex h-4 w-4 items-center justify-center">
-                  {#if active}
-                    <Check size={13} />
-                  {/if}
-                </span>
-                <span>{opt.label()}</span>
-              </span>
-              <kbd class="text-[11px] opacity-70">{opt.keyHint}</kbd>
-            </button>
-          {/each}
-        </div>
-      {/if}
-    </div>
+    <!-- Unified Antigravity View Switcher Dropdown (#1) -->
+    <Dropdown
+      bind:this={viewDropdownRef}
+      pillTrigger={true}
+      align="right"
+      menuWidth="176px"
+      ariaLabel={d.topbar.viewMenuLabel}
+      value={appStore.currentView}
+      options={viewDropdownOptions}
+      onChange={(v) => appStore.setView(v as CalendarView)}
+    />
 
     <!-- Density Toggle -->
     <button
       type="button"
       onclick={toggleDensity}
       title={`${d.topbar.densityLabel}: ${appStore.settings.density === 'compact' ? d.topbar.densityCompact : d.topbar.densityComfortable}`}
-      class="gm3-pressable gm3-hover-surface hidden h-8 items-center gap-1 rounded-full border px-2.5 text-[12px] md:flex"
+      class="gm3-pressable gm3-hover-surface hidden h-9 items-center gap-1.5 rounded-full border px-3 text-[12px] md:flex"
       style="border-color: var(--border-subtle); color: var(--text-secondary); background-color: var(--bg-elevated);"
     >
       <Rows3 size={14} />

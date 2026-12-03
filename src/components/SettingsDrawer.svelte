@@ -13,6 +13,7 @@
   import { appStore, isTauriRuntime } from '../lib/stores/app.svelte';
   import { fmt, i18n } from '../lib/i18n.svelte';
   import { ipc } from '../lib/ipc';
+  import Dropdown from './Dropdown.svelte';
   import type {
     AnimationMode,
     CalendarView,
@@ -215,56 +216,56 @@
       </label>
 
       <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
-        <label class="space-y-1">
+        <div class="space-y-1">
           <span class="block text-[12px] font-medium" style="color: var(--text-secondary);">
             {d.settings.language}
           </span>
-          <select
+          <Dropdown
+            fullWidth={true}
+            ariaLabel={d.settings.language}
             value={appStore.settings.language}
-            onchange={(e) =>
-              appStore.updateSettings({ language: e.currentTarget.value as Language })}
-            class="h-9 w-full rounded-lg border px-2.5 text-[13px]"
-            style="background-color: var(--bg-surface); border-color: var(--border-subtle); color: var(--text-primary);"
-          >
-            <option value="id">{d.settings.languageId}</option>
-            <option value="en">{d.settings.languageEn}</option>
-          </select>
-        </label>
+            options={[
+              { value: 'id', label: d.settings.languageId },
+              { value: 'en', label: d.settings.languageEn },
+            ]}
+            onChange={(v) => void appStore.updateSettings({ language: v as Language })}
+          />
+        </div>
 
-        <label class="space-y-1">
+        <div class="space-y-1">
           <span class="block text-[12px] font-medium" style="color: var(--text-secondary);">
             {d.settings.theme}
           </span>
-          <select
+          <Dropdown
+            fullWidth={true}
+            ariaLabel={d.settings.theme}
             value={appStore.settings.theme}
-            onchange={(e) =>
-              appStore.updateSettings({ theme: e.currentTarget.value as ThemeMode })}
-            class="h-9 w-full rounded-lg border px-2.5 text-[13px]"
-            style="background-color: var(--bg-surface); border-color: var(--border-subtle); color: var(--text-primary);"
-          >
-            <option value="system">{d.settings.themeSystem}</option>
-            <option value="light">{d.settings.themeLight}</option>
-            <option value="dark">{d.settings.themeDark}</option>
-          </select>
-        </label>
+            options={[
+              { value: 'system', label: d.settings.themeSystem },
+              { value: 'light', label: d.settings.themeLight },
+              { value: 'dark', label: d.settings.themeDark },
+            ]}
+            onChange={(v) => void appStore.updateSettings({ theme: v as ThemeMode })}
+          />
+        </div>
       </div>
 
-      <label class="block space-y-1">
+      <div class="space-y-1">
         <span class="block text-[12px] font-medium" style="color: var(--text-secondary);">
           {d.settings.animation}
         </span>
-        <select
+        <Dropdown
+          fullWidth={true}
+          ariaLabel={d.settings.animation}
           value={appStore.settings.animationMode}
-          onchange={(e) =>
-            appStore.setExplicitAnimationMode(e.currentTarget.value as AnimationMode)}
-          class="h-9 w-full rounded-lg border px-2.5 text-[13px]"
-          style="background-color: var(--bg-surface); border-color: var(--border-subtle); color: var(--text-primary);"
-        >
-          <option value="full">{d.settings.animationFull}</option>
-          <option value="minimal">{d.settings.animationMinimal}</option>
-          <option value="off">{d.settings.animationOff}</option>
-        </select>
-      </label>
+          options={[
+            { value: 'full', label: d.settings.animationFull },
+            { value: 'minimal', label: d.settings.animationMinimal },
+            { value: 'off', label: d.settings.animationOff },
+          ]}
+          onChange={(v) => void appStore.setExplicitAnimationMode(v as AnimationMode)}
+        />
+      </div>
     </section>
 
     <!-- 3. Calendar Defaults -->
@@ -274,58 +275,60 @@
       </h3>
 
       <div class="grid grid-cols-1 gap-3 sm:grid-cols-3">
-        <label class="space-y-1">
+        <div class="space-y-1">
           <span class="block text-[12px] font-medium" style="color: var(--text-secondary);">
             {d.settings.defaultView}
           </span>
-          <select
+          <Dropdown
+            fullWidth={true}
+            ariaLabel={d.settings.defaultView}
             value={appStore.settings.defaultView}
-            onchange={(e) =>
-              appStore.updateSettings({ defaultView: e.currentTarget.value as CalendarView })}
-            class="h-9 w-full rounded-lg border px-2 text-[12px]"
-            style="background-color: var(--bg-surface); border-color: var(--border-subtle); color: var(--text-primary);"
-          >
-            <option value="day">{d.topbar.viewDay}</option>
-            <option value="week">{d.topbar.viewWeek}</option>
-            <option value="month">{d.topbar.viewMonth}</option>
-            <option value="agenda">{d.topbar.viewAgenda}</option>
-          </select>
-        </label>
+            options={[
+              { value: 'day', label: d.topbar.viewDay },
+              { value: 'week', label: d.topbar.viewWeek },
+              { value: 'month', label: d.topbar.viewMonth },
+              { value: 'agenda', label: d.topbar.viewAgenda },
+            ]}
+            onChange={(v) => void appStore.updateSettings({ defaultView: v as CalendarView })}
+          />
+        </div>
 
-        <label class="space-y-1">
+        <div class="space-y-1">
           <span class="block text-[12px] font-medium" style="color: var(--text-secondary);">
             {d.settings.weekStartsOn}
           </span>
-          <select
+          <Dropdown
+            fullWidth={true}
+            ariaLabel={d.settings.weekStartsOn}
             value={String(appStore.settings.weekStartsOn)}
-            onchange={(e) =>
-              appStore.updateSettings({
-                weekStartsOn: Number(e.currentTarget.value) as 0 | 1 | 6,
+            options={[
+              { value: '1', label: d.settings.weekStartMonday },
+              { value: '0', label: d.settings.weekStartSunday },
+              { value: '6', label: d.settings.weekStartSaturday },
+            ]}
+            onChange={(v) =>
+              void appStore.updateSettings({
+                weekStartsOn: Number(v) as 0 | 1 | 6,
               })}
-            class="h-9 w-full rounded-lg border px-2 text-[12px]"
-            style="background-color: var(--bg-surface); border-color: var(--border-subtle); color: var(--text-primary);"
-          >
-            <option value="1">{d.settings.weekStartMonday}</option>
-            <option value="0">{d.settings.weekStartSunday}</option>
-            <option value="6">{d.settings.weekStartSaturday}</option>
-          </select>
-        </label>
+          />
+        </div>
 
-        <label class="space-y-1">
+        <div class="space-y-1">
           <span class="block text-[12px] font-medium" style="color: var(--text-secondary);">
             {d.settings.timeFormat}
           </span>
-          <select
+          <Dropdown
+            fullWidth={true}
+            ariaLabel={d.settings.timeFormat}
             value={appStore.settings.timeFormat}
-            onchange={(e) =>
-              appStore.updateSettings({ timeFormat: e.currentTarget.value as '24h' | '12h' })}
-            class="h-9 w-full rounded-lg border px-2 text-[12px]"
-            style="background-color: var(--bg-surface); border-color: var(--border-subtle); color: var(--text-primary);"
-          >
-            <option value="24h">{d.settings.time24h}</option>
-            <option value="12h">{d.settings.time12h}</option>
-          </select>
-        </label>
+            options={[
+              { value: '24h', label: d.settings.time24h },
+              { value: '12h', label: d.settings.time12h },
+            ]}
+            onChange={(v) =>
+              void appStore.updateSettings({ timeFormat: v as '24h' | '12h' })}
+          />
+        </div>
       </div>
 
       <label class="flex items-center gap-2.5 text-[13px]">
@@ -436,25 +439,28 @@
         </label>
 
         {#if appStore.settings.taskbarWidgetEnabled}
-          <label class="block space-y-1">
+          <div class="space-y-1">
             <span class="block text-[12px]" style="color: var(--text-secondary);">
               {d.settings.taskbarPlacement}
             </span>
-            <select
+            <Dropdown
+              size="sm"
+              fullWidth={true}
+              triggerClass="bg-[var(--bg-elevated)]"
+              ariaLabel={d.settings.taskbarPlacement}
               value={appStore.settings.taskbarPlacement}
-              onchange={(e) =>
-                appStore.updateSettings({
-                  taskbarPlacement: e.currentTarget.value as TaskbarPlacement,
+              options={[
+                { value: 'auto', label: d.settings.placementAuto },
+                { value: 'left_edge', label: d.settings.placementLeftEdge },
+                { value: 'before_notification_area', label: d.settings.placementBeforeTray },
+                { value: 'before_start_button', label: d.settings.placementBeforeStart },
+              ]}
+              onChange={(v) =>
+                void appStore.updateSettings({
+                  taskbarPlacement: v as TaskbarPlacement,
                 })}
-              class="h-8 w-full rounded-lg border px-2 text-[12px]"
-              style="background-color: var(--bg-elevated); border-color: var(--border-subtle); color: var(--text-primary);"
-            >
-              <option value="auto">{d.settings.placementAuto}</option>
-              <option value="left_edge">{d.settings.placementLeftEdge}</option>
-              <option value="before_notification_area">{d.settings.placementBeforeTray}</option>
-              <option value="before_start_button">{d.settings.placementBeforeStart}</option>
-            </select>
-          </label>
+            />
+          </div>
         {/if}
 
         <div class="flex flex-wrap items-center justify-between gap-2 pt-1">

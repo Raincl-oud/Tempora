@@ -16,7 +16,7 @@
     selectedEventKey?: string | null;
     onSelectEvent: (ev: EventInstance, anchorRect?: DOMRect) => void;
     onContextEvent: (ev: EventInstance, x: number, y: number) => void;
-    onDayCreate: (day: Date) => void;
+    onDayCreate: (day: Date, anchorRect: DOMRect) => void;
     onJumpToDay: (day: Date) => void;
   }
 
@@ -76,7 +76,7 @@
   >
     {#each weekdayHeaders as h, idx (idx)}
       <div
-        class="border-r py-2 text-center text-[11px] font-semibold uppercase tracking-wide last:border-r-0"
+        class="border-r py-2.5 text-center text-[11px] font-semibold uppercase tracking-wide last:border-r-0"
         style="border-color: var(--border-grid); color: var(--text-muted);"
       >
         {h}
@@ -103,7 +103,7 @@
       <div
         onclick={(e) => {
           if ((e.target as HTMLElement).closest('button')) return;
-          onDayCreate(day);
+          onDayCreate(day, (e.currentTarget as HTMLElement).getBoundingClientRect());
         }}
         class="relative flex min-h-0 flex-col border-r border-b p-1.5 transition-colors"
         style="border-color: var(--border-grid); background-color: {inMonth ? 'var(--bg-canvas)' : 'var(--bg-surface)'};"

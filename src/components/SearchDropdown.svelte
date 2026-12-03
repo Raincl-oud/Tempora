@@ -306,8 +306,8 @@
 <div
   role="listbox"
   aria-label={d.common.search}
-  class="gm3-popover-surface absolute top-full right-0 z-50 mt-1.5 w-[min(440px,92vw)] overflow-hidden rounded-2xl border"
-  style="--transform-origin: top right; background-color: var(--bg-elevated); border-color: var(--border-subtle); box-shadow: var(--shadow-lg);"
+  class="gm3-popover-surface absolute top-full left-0 right-0 z-50 mt-1.5 w-full min-w-[300px] overflow-hidden rounded-2xl border"
+  style="--transform-origin: top center; background-color: var(--bg-dropdown); border-color: var(--border-dropdown); box-shadow: var(--shadow-lg);"
 >
   <div class="max-h-[58vh] overflow-y-auto p-1.5">
     {#if items.length === 0}
@@ -321,15 +321,14 @@
           type="button"
           role="option"
           aria-selected={selected}
+          data-highlighted={selected ? 'true' : undefined}
           onmousedown={(e) => {
             e.preventDefault();
             item.run();
           }}
           onmouseenter={() => onChangeActiveIndex(idx)}
-          class="flex w-full items-center justify-between gap-3 rounded-xl px-3 py-2 text-left"
-          style={selected
-            ? 'background-color: var(--accent-container); color: var(--on-accent-container);'
-            : 'color: var(--text-primary);'}
+          class="ag-dropdown-item flex w-full items-center justify-between gap-3 rounded-xl px-3 py-2 text-left"
+          style="color: var(--text-primary); {selected ? 'font-weight: 600;' : ''}"
         >
           <div class="flex min-w-0 items-center gap-2.5">
             {#if item.group === 'event' && item.colorHex}

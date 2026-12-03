@@ -2,10 +2,12 @@
   import { onMount } from 'svelte';
   import { Calendar, Clock, Repeat, Sparkles, X } from 'lucide-svelte';
   import { appStore, isTauriRuntime } from '../lib/stores/app.svelte';
+  import { resolveEventPalette } from '../lib/colors';
   import { i18n } from '../lib/i18n.svelte';
   import { ipc } from '../lib/ipc';
   import { formatParsedTimeSummary, parseQuickAddInput } from '../lib/nlp';
   import { formatRruleDescription } from '../lib/rrule';
+  import Dropdown from '../components/Dropdown.svelte';
 
   const d = $derived(i18n.dict);
 
@@ -45,6 +47,18 @@
     rawText.trim()
       ? parseQuickAddInput(rawText, { calendars: appStore.calendars })
       : null,
+  );
+
+  const calendarOptions = $derived(
+    appStore.calendars.map((cal) => ({
+      value: cal.id,
+      label: cal.summary,
+      dotColor: resolveEventPalette(cal.colorId, cal.backgroundColor, appStore.isDark).solidBg,
+    })),
+  );
+
+  const selectedCalendarDot = $derived(
+    calendarOptions.find((o) => o.value === selectedCalendarId)?.dotColor,
   );
 
   $effect(() => {
@@ -163,22 +177,20 @@
       class="flex items-center justify-between gap-2 border-t pt-2.5"
       style="border-color: var(--border-grid);"
     >
-      <label class="flex items-center gap-2 text-[12px]" style="color: var(--text-secondary);">
+      <div class="flex items-center gap-2 text-[12px]" style="color: var(--text-secondary);">
         <Calendar size={14} />
-        <select
+        <Dropdown
+          size="sm"
+          ariaLabel={d.editor.calendar}
           value={selectedCalendarId}
-          onchange={(e) => {
+          leadingDotColor={selectedCalendarDot}
+          options={calendarOptions}
+          onChange={(v) => {
             manualCalOverride = true;
-            selectedCalendarId = e.currentTarget.value;
+            selectedCalendarId = v;
           }}
-          class="h-8 rounded-lg border px-2 text-[12px]"
-          style="background-color: var(--bg-surface); border-color: var(--border-subtle); color: var(--text-primary);"
-        >
-          {#each appStore.calendars as cal (cal.id)}
-            <option value={cal.id}>{cal.summary}</option>
-          {/each}
-        </select>
-      </label>
+        />
+      </div>
 
       <div class="flex items-center gap-2">
         <span class="hidden text-[11px] sm:inline" style="color: var(--text-muted);">

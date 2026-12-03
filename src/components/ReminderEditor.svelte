@@ -1,6 +1,7 @@
 <script lang="ts">
   import { Bell, Mail, Plus, X } from 'lucide-svelte';
   import { i18n } from '../lib/i18n.svelte';
+  import Dropdown from './Dropdown.svelte';
   import {
     MAX_REMINDERS_PER_ENTITY,
     defaultNewReminderRule,
@@ -126,26 +127,25 @@
       {#each rows as row (row.key)}
         <div>
           <div class="flex flex-wrap items-center gap-2">
-            <div class="relative flex items-center">
-              <span class="pointer-events-none absolute left-2.5" style="color: var(--text-muted);">
+            <div class="flex items-center gap-1.5">
+              <span style="color: var(--text-muted);">
                 {#if row.method === 'email'}
-                  <Mail size={13} />
+                  <Mail size={14} />
                 {:else}
-                  <Bell size={13} />
+                  <Bell size={14} />
                 {/if}
               </span>
-              <select
+              <Dropdown
+                size="sm"
                 {disabled}
-                aria-label="Reminder method"
+                ariaLabel="Reminder method"
                 value={row.method}
-                onchange={(e) =>
-                  updateRow(row.key, { method: e.currentTarget.value as ReminderMethod })}
-                class="h-8 rounded-lg border pl-8 pr-2 text-[12px]"
-                style="background-color: var(--bg-surface); border-color: var(--border-subtle); color: var(--text-primary);"
-              >
-                <option value="popup">{d.reminders.methodPopup}</option>
-                <option value="email">{d.reminders.methodEmail}</option>
-              </select>
+                options={[
+                  { value: 'popup', label: d.reminders.methodPopup },
+                  { value: 'email', label: d.reminders.methodEmail },
+                ]}
+                onChange={(v) => updateRow(row.key, { method: v as ReminderMethod })}
+              />
             </div>
 
             <input
@@ -164,26 +164,26 @@
                 : 'var(--border-subtle)'}; color: var(--text-primary);"
             />
 
-            <select
+            <Dropdown
+              size="sm"
               {disabled}
-              aria-label="Reminder unit"
+              ariaLabel="Reminder unit"
               value={row.unit}
-              onchange={(e) => {
-                const nextUnit = e.currentTarget.value as ReminderUnit;
+              options={[
+                { value: 'minutes', label: d.reminders.unitMinutes },
+                { value: 'hours', label: d.reminders.unitHours },
+                { value: 'days', label: d.reminders.unitDays },
+                { value: 'weeks', label: d.reminders.unitWeeks },
+              ]}
+              onChange={(v) => {
+                const nextUnit = v as ReminderUnit;
                 const mins = unitToMinutes(row.value, nextUnit);
                 updateRow(row.key, {
                   unit: nextUnit,
                   value: mins > 40320 && row.unit === 'minutes' ? 1 : row.value,
                 });
               }}
-              class="h-8 rounded-lg border px-2 text-[12px]"
-              style="background-color: var(--bg-surface); border-color: var(--border-subtle); color: var(--text-primary);"
-            >
-              <option value="minutes">{d.reminders.unitMinutes}</option>
-              <option value="hours">{d.reminders.unitHours}</option>
-              <option value="days">{d.reminders.unitDays}</option>
-              <option value="weeks">{d.reminders.unitWeeks}</option>
-            </select>
+            />
 
             {#if !disabled}
               <button

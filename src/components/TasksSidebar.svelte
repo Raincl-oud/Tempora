@@ -3,6 +3,7 @@
   import { Calendar, ChevronDown, ListTodo, Plus, Trash2, X } from 'lucide-svelte';
   import { appStore } from '../lib/stores/app.svelte';
   import { fmt, i18n, toLocalYmd } from '../lib/i18n.svelte';
+  import Dropdown from './Dropdown.svelte';
   import type { TaskRecord } from '../lib/types';
 
   interface Props {
@@ -139,17 +140,15 @@
   <!-- List Selector + Inline Add -->
   <div class="space-y-2.5 border-b px-3.5 py-3" style="border-color: var(--border-grid);">
     {#if appStore.taskLists.length > 0}
-      <select
-        aria-label={d.tasks.listSelector}
-        value={appStore.activeTaskListId}
-        onchange={(e) => handleListChange(e.currentTarget.value)}
-        class="h-8 w-full rounded-lg border px-2 text-[12px] font-medium"
-        style="background-color: var(--bg-elevated); border-color: var(--border-subtle); color: var(--text-primary);"
-      >
-        {#each appStore.taskLists as tl (tl.id)}
-          <option value={tl.id}>{tl.title}</option>
-        {/each}
-      </select>
+      <Dropdown
+        size="sm"
+        fullWidth={true}
+        triggerClass="bg-[var(--bg-elevated)]"
+        ariaLabel={d.tasks.listSelector}
+        value={appStore.activeTaskListId ?? ''}
+        options={appStore.taskLists.map((tl) => ({ value: tl.id, label: tl.title }))}
+        onChange={(v) => void handleListChange(v)}
+      />
     {/if}
 
     <form onsubmit={handleAddTask} class="space-y-1.5">

@@ -1,6 +1,7 @@
 <script lang="ts">
   import { Repeat } from 'lucide-svelte';
   import { fmt, i18n } from '../lib/i18n.svelte';
+  import Dropdown from './Dropdown.svelte';
   import {
     WEEKDAY_CODES,
     buildRrule,
@@ -101,19 +102,19 @@
 <div class="space-y-2.5">
   <div class="flex items-center gap-2">
     <Repeat size={15} class="shrink-0" style="color: var(--text-muted);" />
-    <select
-      {disabled}
-      aria-label={d.rrule.label}
-      value={selectedPreset}
-      onchange={(e) => handlePresetSelect(e.currentTarget.value)}
-      class="h-9 flex-1 rounded-lg border px-2.5 text-[13px]"
-      style="background-color: var(--bg-surface); border-color: var(--border-subtle); color: var(--text-primary);"
-    >
-      {#each presets as p (p.id)}
-        <option value={p.id}>{p.label}</option>
-      {/each}
-      <option value="custom">{d.rrule.custom}</option>
-    </select>
+    <div class="min-w-0 flex-1">
+      <Dropdown
+        {disabled}
+        fullWidth={true}
+        ariaLabel={d.rrule.label}
+        value={selectedPreset}
+        options={[
+          ...presets.map((p) => ({ value: p.id, label: p.label })),
+          { value: 'custom', label: d.rrule.custom },
+        ]}
+        onChange={handlePresetSelect}
+      />
+    </div>
   </div>
 
   {#if value}
@@ -144,17 +145,19 @@
           class="tabular-nums h-8 w-16 rounded-lg border px-2 text-[12px]"
           style="background-color: var(--bg-elevated); border-color: var(--border-subtle); color: var(--text-primary);"
         />
-        <select
+        <Dropdown
+          size="sm"
+          triggerClass="bg-[var(--bg-elevated)]"
+          ariaLabel={d.rrule.repeatEvery}
           value={config.freq}
-          onchange={(e) => updateConfig({ freq: e.currentTarget.value as RruleFreq })}
-          class="h-8 rounded-lg border px-2 text-[12px]"
-          style="background-color: var(--bg-elevated); border-color: var(--border-subtle); color: var(--text-primary);"
-        >
-          <option value="DAILY">{d.rrule.unitDay}</option>
-          <option value="WEEKLY">{d.rrule.unitWeek}</option>
-          <option value="MONTHLY">{d.rrule.unitMonth}</option>
-          <option value="YEARLY">{d.rrule.unitYear}</option>
-        </select>
+          options={[
+            { value: 'DAILY', label: d.rrule.unitDay },
+            { value: 'WEEKLY', label: d.rrule.unitWeek },
+            { value: 'MONTHLY', label: d.rrule.unitMonth },
+            { value: 'YEARLY', label: d.rrule.unitYear },
+          ]}
+          onChange={(v) => updateConfig({ freq: v as RruleFreq })}
+        />
       </div>
 
       <!-- Weekly Day Toggles -->

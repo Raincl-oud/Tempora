@@ -13,9 +13,12 @@
   --bg-surface: #f8fafd;
   --bg-surface-hover: #eef3fc;
   --bg-elevated: #ffffff;
+  --bg-dropdown: #ffffff;
+  --bg-dropdown-hover: rgba(15, 23, 42, 0.06);
   --bg-scrim: rgba(15, 23, 42, 0.36);
 
   --border-subtle: #dadce0;
+  --border-dropdown: #dadce0;
   --border-grid: #e8eaed;
 
   --text-primary: #1f1f1f;
@@ -69,9 +72,12 @@
     --bg-surface: #1e1f20;
     --bg-surface-hover: #2a2c2e;
     --bg-elevated: #282a2c;
+    --bg-dropdown: #18181a;
+    --bg-dropdown-hover: rgba(255, 255, 255, 0.09);
     --bg-scrim: rgba(0, 0, 0, 0.58);
 
     --border-subtle: #3c4043;
+    --border-dropdown: rgba(255, 255, 255, 0.11);
     --border-grid: #2d2f31;
 
     --text-primary: #e3e3e3;
@@ -111,9 +117,12 @@
   --bg-surface: #1e1f20;
   --bg-surface-hover: #2a2c2e;
   --bg-elevated: #282a2c;
+  --bg-dropdown: #18181a;
+  --bg-dropdown-hover: rgba(255, 255, 255, 0.09);
   --bg-scrim: rgba(0, 0, 0, 0.58);
 
   --border-subtle: #3c4043;
+  --border-dropdown: rgba(255, 255, 255, 0.11);
   --border-grid: #2d2f31;
 
   --text-primary: #e3e3e3;
@@ -526,24 +535,126 @@ select {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  :root:not([data-motion-explicit="true"]) .gm3-drawer-right,
-  :root:not([data-motion-explicit="true"]) .gm3-modal-surface,
-  :root:not([data-motion-explicit="true"]) .gm3-popover-surface,
-  :root:not([data-motion-explicit="true"]) .gm3-toast-surface,
-  :root:not([data-motion-explicit="true"]) .gm3-left-sidebar-inner,
-  :root:not([data-motion-explicit="true"]) .gm3-context-menu {
+  :root:not([data-motion-explicit="true"]):not([data-motion="off"]) .gm3-drawer-right,
+  :root:not([data-motion-explicit="true"]):not([data-motion="off"]) .gm3-modal-surface,
+  :root:not([data-motion-explicit="true"]):not([data-motion="off"]) .gm3-popover-surface,
+  :root:not([data-motion-explicit="true"]):not([data-motion="off"]) .gm3-toast-surface,
+  :root:not([data-motion-explicit="true"]):not([data-motion="off"]) .gm3-left-sidebar-inner,
+  :root:not([data-motion-explicit="true"]):not([data-motion="off"]) .gm3-context-menu,
+  :root:not([data-motion-explicit="true"]):not([data-motion="off"]) .ag-dropdown-panel,
+  :root:not([data-motion-explicit="true"]):not([data-motion="off"]) .gm3-collapse-panel {
     transform: none !important;
   }
-  :root:not([data-motion-explicit="true"]) .gm3-floating-preview {
+  :root:not([data-motion-explicit="true"]):not([data-motion="off"]) .gm3-floating-preview,
+  :root:not([data-motion-explicit="true"]):not([data-motion="off"]) .ag-dropdown-panel,
+  :root:not([data-motion-explicit="true"]):not([data-motion="off"]) .gm3-collapse-panel {
     transition: opacity var(--dur-popover) var(--ease-out);
   }
-  :root:not([data-motion-explicit="true"]) .gm3-date-slide-next,
-  :root:not([data-motion-explicit="true"]) .gm3-date-slide-prev {
+  :root:not([data-motion-explicit="true"]):not([data-motion="off"]) .ag-dropdown-panel[data-closing="true"] {
+    transition: opacity 110ms var(--ease-out);
+  }
+  :root:not([data-motion-explicit="true"]):not([data-motion="off"]) .gm3-date-slide-next,
+  :root:not([data-motion-explicit="true"]):not([data-motion="off"]) .gm3-date-slide-prev {
     animation: gm3-fade-soft var(--dur-view) var(--ease-out) both;
   }
-  :root:not([data-motion-explicit="true"]) .gm3-sync-spin {
+  :root:not([data-motion-explicit="true"]):not([data-motion="off"]) .gm3-sync-spin {
     animation: none !important;
   }
+}
+
+/* Antigravity Floating Dropdown Panel & Items */
+.ag-dropdown-panel {
+  transform-origin: var(--transform-origin, top left);
+  opacity: 1;
+  transform: scale(1) translateY(0);
+  transition:
+    transform var(--dur-popover) var(--ease-out),
+    opacity var(--dur-popover) var(--ease-out);
+  @starting-style {
+    opacity: 0;
+    transform: scale(0.96) translateY(var(--dd-offset-y, -4px));
+  }
+}
+
+.ag-dropdown-panel[data-closing="true"] {
+  opacity: 0;
+  transform: scale(0.96) translateY(var(--dd-offset-y, -4px));
+  transition:
+    transform 110ms var(--ease-out),
+    opacity 110ms var(--ease-out);
+  pointer-events: none;
+}
+
+:root[data-motion="minimal"] .ag-dropdown-panel {
+  transition: opacity var(--dur-popover) var(--ease-out);
+  @starting-style {
+    opacity: 0;
+    transform: none;
+  }
+}
+
+:root[data-motion="minimal"] .ag-dropdown-panel[data-closing="true"] {
+  opacity: 0;
+  transform: none;
+  transition: opacity 110ms var(--ease-out);
+}
+
+:root[data-motion="off"] .ag-dropdown-panel {
+  transition: none;
+  transform: none;
+}
+
+.ag-dropdown-item {
+  border-radius: 0.5rem;
+  transition:
+    background-color var(--dur-press) ease,
+    color var(--dur-press) ease;
+}
+
+.ag-dropdown-item[data-highlighted="true"]:not(:disabled) {
+  background-color: var(--bg-dropdown-hover);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .ag-dropdown-item:hover:not(:disabled) {
+    background-color: var(--bg-dropdown-hover);
+  }
+}
+
+/* Stacked Overlapping Cards, Drag/Create Draft Slot & Progressive Collapse Panel */
+.gm3-stacked-card {
+  box-shadow: 0 0 0 2px var(--bg-canvas), var(--shadow-sm);
+}
+
+.gm3-draft-slot {
+  border-style: solid;
+  border-width: 1.5px;
+  box-shadow: 0 0 0 1px var(--bg-canvas), var(--shadow-md);
+}
+
+.gm3-collapse-panel {
+  opacity: 1;
+  transform: translateY(0);
+  transition:
+    transform var(--dur-popover) var(--ease-out),
+    opacity var(--dur-popover) var(--ease-out);
+  @starting-style {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+}
+
+:root[data-motion="minimal"] .gm3-collapse-panel {
+  transition: opacity var(--dur-popover) var(--ease-out);
+  @starting-style {
+    opacity: 0;
+    transform: none;
+  }
+}
+
+:root[data-motion="off"] .gm3-collapse-panel {
+  transition: none;
+  transform: none;
 }
 
 @keyframes gm3-spin {
