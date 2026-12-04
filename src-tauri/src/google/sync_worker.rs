@@ -52,9 +52,12 @@ pub struct SyncEngine {
     pub tasks_api: TasksApiClient,
 }
 
-fn api_error_to_app_error(err: ApiError) -> AppError {
+pub fn api_error_to_app_error(err: ApiError) -> AppError {
     match err {
         ApiError::Unauthorized(m) => AppError::auth(m),
+        ApiError::Client { status, body } => {
+            AppError::forbidden(format!("Client error ({status}): {body}"))
+        }
         other => AppError::network(other.to_string()),
     }
 }

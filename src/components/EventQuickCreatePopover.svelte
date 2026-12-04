@@ -175,16 +175,20 @@
   let isDragging = $state(false);
   let dragCleanup: (() => void) | null = null;
   let popoverEl: HTMLDivElement | undefined = $state();
+  let scrollBodyEl: HTMLDivElement | undefined = $state();
+  let bodyInnerEl: HTMLDivElement | undefined = $state();
+  let desiredHeight = $state(EST_H);
 
   const anchoredPos = $derived.by(() => {
     const effW = Math.min(POPOVER_W, viewportW - MARGIN * 2);
     const maxX = Math.max(MARGIN, viewportW - effW - MARGIN);
-    const maxY = Math.max(56, viewportH - Math.min(EST_H, viewportH - 80) - MARGIN);
+    const capH = Math.max(280, Math.min(680, Math.floor(viewportH * 0.88), viewportH - 16 - MARGIN));
+    const neededH = Math.min(desiredHeight, capH);
 
     if (!anchorRect) {
       return {
         x: Math.round(Math.min(maxX, Math.max(MARGIN, (viewportW - effW) / 2))),
-        y: Math.round(Math.min(maxY, 84)),
+        y: Math.round(Math.max(16, Math.min(84, viewportH - MARGIN - neededH))),
         origin: 'top center',
       };
     }
@@ -199,7 +203,8 @@
       x = Math.min(maxX, Math.max(MARGIN, anchorRect.left));
       originX = 'top';
     }
-    const y = Math.min(maxY, Math.max(56, anchorRect.top - 16));
+    const idealY = Math.max(16, anchorRect.top - 16);
+    const y = Math.max(16, Math.min(idealY, viewportH - MARGIN - neededH));
     return {
       x: Math.round(x),
       y: Math.round(y),
@@ -213,7 +218,10 @@
       : anchoredPos.x,
   );
   const posY = $derived(
-    dragPos ? Math.max(8, Math.min(dragPos.y, viewportH - 64)) : anchoredPos.y,
+    dragPos ? Math.max(16, Math.min(dragPos.y, viewportH - 64)) : anchoredPos.y,
+  );
+  const dynamicMaxHeight = $derived(
+    Math.max(280, Math.min(680, Math.floor(viewportH * 0.88), viewportH - posY - MARGIN)),
   );
 
   onMount(() => {
@@ -223,7 +231,24 @@
       viewportH = window.innerHeight;
     };
     window.addEventListener('resize', onResize);
+
+    const measureDesired = () => {
+      if (!popoverEl || !scrollBodyEl || !bodyInnerEl) return;
+      const chromeH = Math.max(0, popoverEl.offsetHeight - scrollBodyEl.clientHeight);
+      const innerH = bodyInnerEl.offsetHeight + 12;
+      desiredHeight = Math.max(280, Math.ceil(chromeH + innerH));
+    };
+
+    let ro: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined') {
+      ro = new ResizeObserver(measureDesired);
+      if (popoverEl) ro.observe(popoverEl);
+      if (bodyInnerEl) ro.observe(bodyInnerEl);
+    }
+    requestAnimationFrame(measureDesired);
+
     return () => {
+      ro?.disconnect();
       window.removeEventListener('resize', onResize);
     };
   });
@@ -569,10 +594,11 @@
   role="dialog"
   aria-modal="false"
   aria-label={d.editor.createTitle}
-  class="gm3-popover-surface fixed z-40 flex max-h-[min(84vh,640px)] w-[448px] max-w-[calc(100vw-24px)] flex-col overflow-hidden rounded-[24px] border"
+  class="gm3-popover-surface fixed z-40 flex w-[448px] max-w-[calc(100vw-24px)] flex-col overflow-hidden rounded-[24px] border"
   style="
     left: {posX}px;
     top: {posY}px;
+    max-height: {dynamicMaxHeight}px;
     --transform-origin: {anchoredPos.origin};
     background-color: var(--bg-elevated);
     border-color: var(--border-subtle);
@@ -584,7 +610,7 @@
   <div
     onpointerdown={startPopoverDrag}
     role="presentation"
-    class="flex shrink-0 items-center justify-between px-4 pt-2.5 pb-1 {isDragging
+    class="flex shrink-0 items-center justify-between px-4 pt-2 pb-0.5 {isDragging
       ? 'cursor-grabbing'
       : 'cursor-grab'} select-none"
   >
@@ -608,13 +634,13 @@
 
   <form onsubmit={handleSave} class="flex min-h-0 flex-1 flex-col overflow-hidden">
     <!-- Title & Event/Task Pill Tabs -->
-    <div class="shrink-0 space-y-2.5 px-5 pb-3">
+    <div class="shrink-0 space-y-2 px-5 pb-2.5">
       <input
         bind:this={titleInputEl}
         type="text"
         bind:value={summary}
         placeholder={d.editor.summaryPlaceholder}
-        class="w-full border-b-2 bg-transparent pb-1.5 text-[20px] font-medium outline-none"
+        class="w-full border-b-2 bg-transparent pb-1.5 text-[19px] font-medium outline-none"
         style="border-color: var(--accent); color: var(--text-primary);"
       />
 
@@ -661,8 +687,9 @@
       {/if}
     </div>
 
-    <!-- Scrollable Body -->
-    <div class="flex-1 space-y-1.5 overflow-y-auto px-4 pb-3 text-[13px]">
+    <!-- Scrollable Body (scrolls strictly when expanded beyond viewport) -->
+    <div bind:this={scrollBodyEl} class="min-h-0 flex-1 overflow-y-auto px-4 pb-2.5 text-[13px]">
+      <div bind:this={bodyInnerEl} class="space-y-1">
       {#if activeTab === 'task'}
         <!-- Task Quick Create -->
         <div class="space-y-3 px-1 pt-1">
@@ -713,7 +740,7 @@
             type="button"
             onclick={() => (scheduleExpanded = !scheduleExpanded)}
             aria-expanded={scheduleExpanded}
-            class="gm3-hover-surface flex w-full items-start gap-3 rounded-xl px-2.5 py-2 text-left"
+            class="gm3-hover-surface flex w-full items-start gap-3 rounded-xl px-2.5 py-1.5 text-left"
           >
             <Clock size={16} class="mt-0.5 shrink-0" style="color: var(--text-muted);" />
             <div class="min-w-0 flex-1">
@@ -804,7 +831,7 @@
               if (guestsExpanded) requestAnimationFrame(() => guestInputEl?.focus());
             }}
             aria-expanded={guestsExpanded}
-            class="gm3-hover-surface flex w-full items-center gap-3 rounded-xl px-2.5 py-2 text-left"
+            class="gm3-hover-surface flex w-full items-center gap-3 rounded-xl px-2.5 py-1.5 text-left"
           >
             <Users size={16} class="shrink-0" style="color: var(--text-muted);" />
             <span
@@ -903,7 +930,7 @@
             type="button"
             onclick={() => (createMeet = !createMeet)}
             aria-pressed={createMeet}
-            class="gm3-hover-surface flex w-full items-center justify-between gap-2.5 rounded-xl px-2.5 py-2 text-left"
+            class="gm3-hover-surface flex w-full items-center justify-between gap-2.5 rounded-xl px-2.5 py-1.5 text-left"
           >
             <div class="flex min-w-0 items-center gap-3">
               <Video
@@ -949,7 +976,7 @@
               if (locationExpanded) requestAnimationFrame(() => locationInputEl?.focus());
             }}
             aria-expanded={locationExpanded}
-            class="gm3-hover-surface flex w-full items-center gap-3 rounded-xl px-2.5 py-2 text-left"
+            class="gm3-hover-surface flex w-full items-center gap-3 rounded-xl px-2.5 py-1.5 text-left"
           >
             <MapPin size={16} class="shrink-0" style="color: var(--text-muted);" />
             <span
@@ -983,7 +1010,7 @@
               if (descExpanded) requestAnimationFrame(() => descInputEl?.focus());
             }}
             aria-expanded={descExpanded}
-            class="gm3-hover-surface flex w-full items-center gap-3 rounded-xl px-2.5 py-2 text-left"
+            class="gm3-hover-surface flex w-full items-center gap-3 rounded-xl px-2.5 py-1.5 text-left"
           >
             <AlignLeft size={16} class="shrink-0" style="color: var(--text-muted);" />
             <span
@@ -1014,7 +1041,7 @@
             type="button"
             onclick={() => (settingsExpanded = !settingsExpanded)}
             aria-expanded={settingsExpanded}
-            class="gm3-hover-surface flex w-full items-start gap-3 rounded-xl px-2.5 py-2 text-left"
+            class="gm3-hover-surface flex w-full items-start gap-3 rounded-xl px-2.5 py-1.5 text-left"
           >
             <Calendar size={16} class="mt-0.5 shrink-0" style="color: var(--text-muted);" />
             <div class="min-w-0 flex-1">
@@ -1158,6 +1185,7 @@
           {/if}
         </div>
       {/if}
+      </div>
     </div>
 
     <!-- Footer -->

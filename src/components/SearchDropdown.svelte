@@ -1,6 +1,8 @@
 <script lang="ts">
   import {
+    AlertTriangle,
     Calendar,
+    CheckCircle2,
     CheckSquare,
     Command,
     Globe,
@@ -10,6 +12,7 @@
     Settings,
     Sparkles,
     Sun,
+    WifiOff,
   } from 'lucide-svelte';
   import { appStore, isTauriRuntime } from '../lib/stores/app.svelte';
   import { resolveEventPalette } from '../lib/colors';
@@ -210,7 +213,16 @@
       id: 'act-sync',
       group: 'action',
       label: d.palette.actionSyncNow,
-      sublabel: 'R',
+      sublabel:
+        appStore.sync.state === 'syncing'
+          ? d.topbar.syncSyncing
+          : appStore.sync.state === 'error'
+            ? d.topbar.syncError
+            : appStore.sync.state === 'offline'
+              ? d.topbar.syncOffline
+              : appStore.isSynced
+                ? d.topbar.syncIdle
+                : 'R',
       run: () => {
         void appStore.syncNow();
         onClose();
@@ -351,7 +363,21 @@
             {:else if item.id === 'act-lang'}
               <Globe size={14} />
             {:else if item.id === 'act-sync'}
-              <RefreshCw size={14} />
+              {#if appStore.sync.state === 'offline'}
+                <WifiOff size={14} style="color: var(--warning);" />
+              {:else if appStore.sync.state === 'error'}
+                <AlertTriangle size={14} style="color: var(--danger);" />
+              {:else if appStore.sync.state === 'syncing'}
+                <RefreshCw
+                  size={14}
+                  class={appStore.settings.animationMode !== 'off' ? 'gm3-sync-spin' : ''}
+                  style="color: var(--text-muted);"
+                />
+              {:else if appStore.isSynced}
+                <CheckCircle2 size={14} style="color: var(--success);" />
+              {:else}
+                <RefreshCw size={14} />
+              {/if}
             {:else if item.id === 'act-settings'}
               <Settings size={14} />
             {:else}

@@ -40,6 +40,8 @@
   );
 
   let topBarRef: TopBar | undefined = $state();
+  let mainEl: HTMLElement | undefined = $state();
+  let swipeStageEl: HTMLDivElement | undefined = $state();
 
   // Active overlays & Floating Event Preview + Context Menu
   let previewEvent = $state<EventInstance | null>(null);
@@ -271,12 +273,171 @@
 
     window.addEventListener('keydown', onKeyDown);
 
+    // Touchpad 2-finger horizontal swipe navigation (#6)
+    let accumX = 0;
+    let swipeLocked = false;
+    let swipeIdleTimer: ReturnType<typeof setTimeout> | null = null;
+    let swipeQuietTimer: ReturnType<typeof setTimeout> | null = null;
+    let swipeMaxTimer: ReturnType<typeof setTimeout> | null = null;
+    let swipeSnapTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const clearSwipeTimers = () => {
+      if (swipeIdleTimer !== null) {
+        clearTimeout(swipeIdleTimer);
+        swipeIdleTimer = null;
+      }
+      if (swipeQuietTimer !== null) {
+        clearTimeout(swipeQuietTimer);
+        swipeQuietTimer = null;
+      }
+      if (swipeMaxTimer !== null) {
+        clearTimeout(swipeMaxTimer);
+        swipeMaxTimer = null;
+      }
+      if (swipeSnapTimer !== null) {
+        clearTimeout(swipeSnapTimer);
+        swipeSnapTimer = null;
+      }
+    };
+
+    const unlockSwipe = () => {
+      swipeLocked = false;
+      if (swipeQuietTimer !== null) {
+        clearTimeout(swipeQuietTimer);
+        swipeQuietTimer = null;
+      }
+      if (swipeMaxTimer !== null) {
+        clearTimeout(swipeMaxTimer);
+        swipeMaxTimer = null;
+      }
+    };
+
+    const canAnimateSwipe = () => {
+      const mode = appStore.settings.animationMode;
+      if (mode === 'off') return false;
+      const osReduced =
+        typeof window !== 'undefined' &&
+        window.matchMedia?.('(prefers-reduced-motion: reduce)').matches === true;
+      const explicitFull =
+        typeof document !== 'undefined' &&
+        document.documentElement.dataset.motionExplicit === 'true' &&
+        mode === 'full';
+      return !osReduced || explicitFull;
+    };
+
+    const snapBackSwipe = () => {
+      accumX = 0;
+      if (!swipeStageEl) return;
+      if (!canAnimateSwipe()) {
+        swipeStageEl.style.transition = '';
+        swipeStageEl.style.transform = '';
+        return;
+      }
+      swipeStageEl.style.transition = 'transform 180ms var(--ease-out)';
+      swipeStageEl.style.transform = 'translate3d(0px, 0, 0)';
+      if (swipeSnapTimer !== null) clearTimeout(swipeSnapTimer);
+      swipeSnapTimer = setTimeout(() => {
+        swipeSnapTimer = null;
+        if (swipeStageEl) {
+          swipeStageEl.style.transition = '';
+          swipeStageEl.style.transform = '';
+        }
+      }, 190);
+    };
+
+    const hasHorizontalScrollAncestor = (
+      eventTarget: EventTarget | null,
+      boundary: HTMLElement,
+    ) => {
+      let el = eventTarget instanceof HTMLElement ? eventTarget : null;
+      while (el && el !== boundary) {
+        if (el.scrollWidth > el.clientWidth + 1) {
+          const ox = window.getComputedStyle(el).overflowX;
+          if (ox === 'auto' || ox === 'scroll') return true;
+        }
+        el = el.parentElement;
+      }
+      return false;
+    };
+
+    const onMainWheel = (e: WheelEvent) => {
+      if (e.ctrlKey || e.metaKey) return;
+      if (
+        editorOpen ||
+        quickCreate ||
+        settingsOpen ||
+        oauthWizardOpen ||
+        calendarRemModal ||
+        contextMenu ||
+        pendingDeleteEvent ||
+        pendingReschedule
+      ) {
+        return;
+      }
+      if (appStore.currentView === 'agenda' && appStore.agendaScope === 'all') return;
+      if (mainEl && hasHorizontalScrollAncestor(e.target, mainEl)) return;
+
+      if (Math.abs(e.deltaX) <= Math.abs(e.deltaY) * 1.35 || Math.abs(e.deltaX) <= 1) {
+        return;
+      }
+
+      e.preventDefault();
+
+      if (swipeLocked) {
+        if (swipeQuietTimer !== null) clearTimeout(swipeQuietTimer);
+        swipeQuietTimer = setTimeout(unlockSwipe, 140);
+        return;
+      }
+
+      if (swipeIdleTimer !== null) {
+        clearTimeout(swipeIdleTimer);
+        swipeIdleTimer = null;
+      }
+      if (swipeSnapTimer !== null) {
+        clearTimeout(swipeSnapTimer);
+        swipeSnapTimer = null;
+      }
+
+      accumX += e.deltaX;
+
+      if (Math.abs(accumX) >= 75) {
+        const stepDir = accumX > 0 ? 1 : -1;
+        accumX = 0;
+        if (swipeStageEl) {
+          swipeStageEl.style.transition = '';
+          swipeStageEl.style.transform = '';
+        }
+        swipeLocked = true;
+        swipeQuietTimer = setTimeout(unlockSwipe, 140);
+        swipeMaxTimer = setTimeout(unlockSwipe, 550);
+        appStore.stepPeriod(stepDir);
+        return;
+      }
+
+      if (canAnimateSwipe() && swipeStageEl) {
+        const damped = Math.min(64, Math.abs(accumX) * 0.42);
+        const tx = (accumX > 0 ? -1 : 1) * damped;
+        swipeStageEl.style.transition = 'none';
+        swipeStageEl.style.transform = `translate3d(${tx}px, 0, 0)`;
+      }
+
+      swipeIdleTimer = setTimeout(() => {
+        swipeIdleTimer = null;
+        snapBackSwipe();
+      }, 120);
+    };
+
+    const currentMainEl = mainEl;
+    currentMainEl?.addEventListener('wheel', onMainWheel, { passive: false });
+
     // Expose slot guard closure check via helper ref
     slotDismissCheck = () => suppressedSlotDismiss;
 
     return () => {
       resetSuppressedDismiss();
       clearDetailCloseTimer();
+      clearSwipeTimers();
+      currentMainEl?.removeEventListener('wheel', onMainWheel);
       window.removeEventListener('resize', onResize);
       window.removeEventListener('pointerdown', onPointerDown, true);
       window.removeEventListener('keydown', onKeyDown);
@@ -649,9 +810,9 @@
       </div>
     </div>
 
-    <main class="relative z-0 isolate min-w-0 flex-1 overflow-hidden">
+    <main bind:this={mainEl} class="relative z-0 isolate min-w-0 flex-1 overflow-hidden">
       {#key `${appStore.currentView}-${appStore.navTransitionKey}`}
-        <div class="h-full {viewSlideClass}">
+        <div bind:this={swipeStageEl} class="h-full {viewSlideClass}">
           {#if appStore.currentView === 'day'}
             <DayWeekGrid
               daysCount={1}

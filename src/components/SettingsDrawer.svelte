@@ -3,11 +3,13 @@
     AlertTriangle,
     Bell,
     CheckCircle,
+    CheckCircle2,
     Monitor,
     RefreshCw,
     RotateCcw,
     ShieldAlert,
     UserCheck,
+    WifiOff,
     X,
   } from 'lucide-svelte';
   import { appStore, isTauriRuntime } from '../lib/stores/app.svelte';
@@ -117,38 +119,71 @@
         style="background-color: var(--bg-surface); border-color: var(--border-grid);"
       >
         {#if appStore.oauth.state === 'connected'}
-          <div class="flex items-center justify-between gap-2">
-            <div class="min-w-0">
-              <div class="truncate font-medium" style="color: var(--text-primary);">
-                {fmt(d.settings.connectedAs, {
-                  email: appStore.oauth.accountEmail ?? 'Google',
-                })}
-              </div>
-              {#if appStore.sync.lastSyncedAt}
-                <div class="tabular-nums mt-0.5 text-[11px]" style="color: var(--text-muted);">
-                  {appStore.sync.lastSyncedAt}
+          <div class="space-y-2">
+            <div class="flex items-center justify-between gap-2">
+              <div class="min-w-0">
+                <div class="flex items-center gap-1.5">
+                  {#if appStore.sync.state === 'error'}
+                    <AlertTriangle size={14} class="shrink-0" style="color: var(--danger);" />
+                  {:else if appStore.sync.state === 'offline'}
+                    <WifiOff size={14} class="shrink-0" style="color: var(--warning);" />
+                  {:else if appStore.sync.state === 'syncing'}
+                    <RefreshCw
+                      size={14}
+                      class="shrink-0 {appStore.settings.animationMode !== 'off' ? 'gm3-sync-spin' : ''}"
+                      style="color: var(--text-muted);"
+                    />
+                  {:else if appStore.isSynced}
+                    <CheckCircle2 size={14} class="shrink-0" style="color: var(--success);" />
+                  {/if}
+                  <div class="truncate font-medium" style="color: var(--text-primary);">
+                    {fmt(d.settings.connectedAs, {
+                      email: appStore.oauth.accountEmail ?? 'Google',
+                    })}
+                  </div>
                 </div>
-              {/if}
+                {#if appStore.sync.lastSyncedAt}
+                  <div class="tabular-nums mt-0.5 text-[11px]" style="color: var(--text-muted);">
+                    {appStore.sync.lastSyncedAt}
+                  </div>
+                {/if}
+              </div>
+              <div class="flex shrink-0 gap-1.5">
+                <button
+                  type="button"
+                  onclick={() => appStore.syncNow()}
+                  class="gm3-pressable inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[12px]"
+                  style="border-color: var(--border-subtle); background-color: var(--bg-elevated);"
+                >
+                  <RefreshCw
+                    size={12}
+                    class={appStore.sync.state === 'syncing' && appStore.settings.animationMode !== 'off'
+                      ? 'gm3-sync-spin'
+                      : ''}
+                    style="color: {appStore.sync.state === 'syncing' ? 'var(--text-muted)' : 'inherit'};"
+                  />
+                  <span>{d.topbar.syncNow}</span>
+                </button>
+                <button
+                  type="button"
+                  onclick={disconnectGoogle}
+                  class="gm3-pressable rounded-full border px-2.5 py-1 text-[12px]"
+                  style="border-color: var(--danger-border); color: var(--danger);"
+                >
+                  {d.settings.disconnectGoogle}
+                </button>
+              </div>
             </div>
-            <div class="flex shrink-0 gap-1.5">
-              <button
-                type="button"
-                onclick={() => appStore.syncNow()}
-                class="gm3-pressable inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[12px]"
-                style="border-color: var(--border-subtle); background-color: var(--bg-elevated);"
+
+            {#if appStore.sync.state === 'error' && appStore.sync.lastError}
+              <div
+                class="flex items-start gap-1.5 rounded-lg border px-2.5 py-1.5 text-[11px]"
+                style="background-color: var(--danger-bg); border-color: var(--danger-border); color: var(--danger);"
               >
-                <RefreshCw size={12} />
-                <span>{d.topbar.syncNow}</span>
-              </button>
-              <button
-                type="button"
-                onclick={disconnectGoogle}
-                class="gm3-pressable rounded-full border px-2.5 py-1 text-[12px]"
-                style="border-color: var(--danger-border); color: var(--danger);"
-              >
-                {d.settings.disconnectGoogle}
-              </button>
-            </div>
+                <AlertTriangle size={13} class="mt-0.5 shrink-0" />
+                <span class="break-words">{appStore.sync.lastError}</span>
+              </div>
+            {/if}
           </div>
         {:else if appStore.oauth.state === 'expired'}
           <div class="flex items-center justify-between gap-2">

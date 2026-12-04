@@ -33,6 +33,20 @@ import {
 } from '../i18n.svelte';
 
 const MOTION_EXPLICIT_STORAGE_KEY = 'gcal_motion_explicit';
+const AGENDA_SCOPE_STORAGE_KEY = 'gcal_agenda_scope';
+
+export type AgendaScope = 'range' | 'all';
+
+function loadStoredAgendaScope(): AgendaScope {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      return localStorage.getItem(AGENDA_SCOPE_STORAGE_KEY) === 'all' ? 'all' : 'range';
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return 'range';
+}
 
 function getOsPrefersReducedMotion(): boolean {
   return (
@@ -110,6 +124,7 @@ export function getVisibleQueryRange(
   anchor: Date,
   view: CalendarView,
   weekStartsOn: 0 | 1 | 6,
+  agendaScope: AgendaScope = 'range',
 ): { start: Date; end: Date } {
   if (view === 'day') {
     const start = new Date(anchor.getFullYear(), anchor.getMonth(), anchor.getDate(), 0, 0, 0, 0);
@@ -130,6 +145,13 @@ export function getVisibleQueryRange(
     return {
       start: addDaysLocal(grid[0], -1),
       end: addDaysLocal(grid[grid.length - 1], 2),
+    };
+  }
+  if (agendaScope === 'all') {
+    const now = new Date();
+    return {
+      start: new Date(now.getFullYear() - 5, 0, 1, 0, 0, 0, 0),
+      end: new Date(now.getFullYear() + 5, 11, 31, 23, 59, 59, 999),
     };
   }
   // agenda: show 21 days starting from anchor
@@ -184,10 +206,12 @@ class CalendarAppStore {
 
   selectedDate = $state<Date>(new Date());
   currentView = $state<CalendarView>('week');
+  agendaScope = $state<AgendaScope>(loadStoredAgendaScope());
   navDirection = $state<-1 | 0 | 1>(0);
   navTransitionKey = $state<number>(0);
   gridScrollTop = $state<number | null>(null);
   loading = $state<boolean>(true);
+  eventsLoading = $state<boolean>(false);
   errorBanner = $state<string | null>(null);
   undoToast = $state<UndoToastItem | null>(null);
 
@@ -212,6 +236,13 @@ class CalendarAppStore {
 
   openConflicts = $derived<SyncConflictDto[]>(
     this.conflicts.filter((c) => c.status === 'open'),
+  );
+
+  isSynced = $derived<boolean>(
+    this.oauth.state === 'connected' &&
+      this.sync.state === 'idle' &&
+      Boolean(this.sync.lastSyncedAt) &&
+      this.sync.pendingQueueCount === 0,
   );
 
   private toastTimer: ReturnType<typeof setTimeout> | null = null;
@@ -414,7 +445,9 @@ class CalendarAppStore {
       this.selectedDate,
       this.currentView,
       this.settings.weekStartsOn,
+      this.agendaScope,
     );
+    this.eventsLoading = true;
     try {
       this.events = await ipc.queryEventInstances({
         rangeStart: toUtcRfc3339(start),
@@ -423,6 +456,8 @@ class CalendarAppStore {
       });
     } catch (err) {
       this.errorBanner = extractErrorMessage(err, i18n.dict.errors.loadFailed);
+    } finally {
+      this.eventsLoading = false;
     }
   }
 
@@ -501,6 +536,20 @@ class CalendarAppStore {
     }
     this.currentView = view;
     void this.refreshEvents();
+  }
+
+  setAgendaScope(scope: AgendaScope): void {
+    this.agendaScope = scope;
+    try {
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem(AGENDA_SCOPE_STORAGE_KEY, scope);
+      }
+    } catch {
+      // ignore storage errors
+    }
+    if (this.currentView === 'agenda') {
+      void this.refreshEvents();
+    }
   }
 
   jumpToday(): void {

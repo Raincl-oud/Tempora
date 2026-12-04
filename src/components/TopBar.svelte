@@ -3,6 +3,7 @@
   import {
     AlertTriangle,
     Calendar,
+    CheckCircle2,
     ChevronLeft,
     ChevronRight,
     ListTodo,
@@ -346,26 +347,42 @@
     <button
       type="button"
       onclick={() => appStore.syncNow()}
-      title={d.topbar.syncNow}
+      title={appStore.sync.state === 'syncing'
+        ? d.topbar.syncSyncing
+        : appStore.sync.state === 'error'
+          ? appStore.sync.lastError
+            ? `${d.topbar.syncError}: ${appStore.sync.lastError}`
+            : d.topbar.syncError
+          : appStore.sync.state === 'offline'
+            ? d.topbar.syncOffline
+            : appStore.isSynced
+              ? d.topbar.syncIdle
+              : d.topbar.syncNow}
       aria-label={d.topbar.syncNow}
       class="gm3-pressable gm3-hover-surface flex h-9 min-w-8 items-center justify-center gap-1 rounded-full px-1.5 text-[12px] sm:min-w-9 sm:px-2"
       style="color: {appStore.sync.state === 'error'
         ? 'var(--danger)'
         : appStore.sync.state === 'offline'
           ? 'var(--warning)'
-          : 'var(--text-secondary)'};"
+          : appStore.sync.state === 'syncing'
+            ? 'var(--text-muted)'
+            : appStore.isSynced
+              ? 'var(--success)'
+              : 'var(--text-secondary)'};"
     >
       {#if appStore.sync.state === 'offline'}
         <WifiOff size={16} />
       {:else if appStore.sync.state === 'error'}
         <AlertTriangle size={16} />
-      {:else}
+      {:else if appStore.sync.state === 'syncing'}
         <RefreshCw
           size={16}
-          class={appStore.sync.state === 'syncing' && appStore.settings.animationMode !== 'off'
-            ? 'gm3-sync-spin'
-            : ''}
+          class={appStore.settings.animationMode !== 'off' ? 'gm3-sync-spin' : ''}
         />
+      {:else if appStore.isSynced}
+        <CheckCircle2 size={16} />
+      {:else}
+        <RefreshCw size={16} />
       {/if}
       {#if appStore.sync.pendingQueueCount > 0}
         <span

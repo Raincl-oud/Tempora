@@ -110,9 +110,10 @@
   data-event-preview
   role="dialog"
   aria-label={event.summary || d.detail.title}
-  class="gm3-floating-preview fixed left-0 top-0 z-40 max-h-[calc(100vh-24px)] w-[348px] max-w-[calc(100vw-24px)] overflow-y-auto rounded-2xl border"
+  class="gm3-floating-preview fixed left-0 top-0 z-40 w-[348px] max-w-[calc(100vw-24px)] overflow-y-auto rounded-2xl border"
   style="
     transform: translate3d({pos.x}px, {pos.y}px, 0);
+    max-height: {Math.max(240, viewportH - pos.y - MARGIN)}px;
     background-color: var(--bg-elevated);
     border-color: var(--border-subtle);
     box-shadow: var(--shadow-lg);

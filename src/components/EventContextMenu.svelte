@@ -78,8 +78,9 @@
     type="button"
     role="menuitem"
     onclick={() => {
+      const target = event;
       onClose();
-      onEdit(event);
+      onEdit(target);
     }}
     class="gm3-hover-surface flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-[13px] font-medium"
     style="color: var(--text-primary);"
@@ -94,8 +95,9 @@
     disabled={!event.canEditSchedule}
     onclick={() => {
       if (!event.canEditSchedule) return;
+      const target = event;
       onClose();
-      onDelete(event);
+      onDelete(target);
     }}
     class="gm3-hover-surface flex w-full items-center justify-between gap-2 rounded-lg px-3 py-2 text-left text-[13px] font-medium disabled:cursor-not-allowed disabled:opacity-45"
     style="color: var(--danger);"

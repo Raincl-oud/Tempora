@@ -8,9 +8,13 @@ use gcalender_lib::desktop::toast_xml::{
     build_event_toast_xml, build_event_toast_xml_for_record, build_tasks_digest_toast_xml,
     escape_xml, parse_toast_uri, resolve_toast_primary_action,
 };
-use gcalender_lib::desktop::windows::should_open_main_on_startup;
+use gcalender_lib::desktop::windows::{
+    clamp_popover_bounds, clamp_quickadd_bounds, should_open_main_on_startup,
+};
+use gcalender_lib::google::calendar_api::ApiError;
+use gcalender_lib::google::sync_worker::api_error_to_app_error;
 use gcalender_lib::models::{
-    AppSettings, CalendarRecord, EventInstance, EventRecord, EventStatus, Language,
+    AppErrorCode, AppSettings, CalendarRecord, EventInstance, EventRecord, EventStatus, Language,
     MeetingProvider, Provenance, ReminderMethod, ReminderRule, RsvpStatus, TimeFormat,
     ToastDeepLinkAction,
 };
@@ -808,4 +812,63 @@ fn catchup_toast_subtitle_reflects_missed_in_progress_and_remaining_minutes() {
         format_event_subtitle(&starting_now, 0, now, false, Jakarta, &settings_en),
         "Starting now · 10:00 - 11:00"
     );
+}
+
+#[test]
+fn popover_and_quickadd_bounds_clamp_to_small_and_scaled_work_areas() {
+    // Normal 1080p work area (48px taskbar)
+    let (px, py, pw, ph) = clamp_popover_bounds(0.0, 0.0, 1920.0, 1032.0);
+    assert_eq!((pw, ph), (380.0, 540.0));
+    assert_eq!((px, py), (1528.0, 480.0));
+
+    let (qx, qy, qw, qh) = clamp_quickadd_bounds(0.0, 0.0, 1920.0, 1032.0);
+    assert_eq!((qw, qh), (540.0, 360.0));
+    assert!((qx - 690.0).abs() < 0.01);
+    assert!(qy >= 12.0 && qy + qh <= 1020.0);
+
+    // Scaled laptop / small work area with non-zero origin
+    let (px_s, py_s, pw_s, ph_s) = clamp_popover_bounds(100.0, 40.0, 640.0, 460.0);
+    assert_eq!((pw_s, ph_s), (380.0, 436.0));
+    assert_eq!((px_s, py_s), (348.0, 52.0));
+    assert!(py_s >= 40.0 + 12.0);
+    assert!(py_s + ph_s <= 40.0 + 460.0 - 12.0);
+
+    // Tiny quickadd work area clamps below 540x360 cleanly
+    let (qx_s, qy_s, qw_s, qh_s) = clamp_quickadd_bounds(100.0, 40.0, 420.0, 300.0);
+    assert_eq!((qw_s, qh_s), (396.0, 276.0));
+    assert!(qx_s >= 112.0 && qx_s + qw_s <= 508.0);
+    assert!(qy_s >= 52.0 && qy_s + qh_s <= 328.0);
+}
+
+#[test]
+fn api_error_to_app_error_maps_client_4xx_to_non_retryable_error_while_keeping_network_retryable() {
+    let err_403 = api_error_to_app_error(ApiError::Client {
+        status: 403,
+        body: "insufficientPermissions".to_string(),
+    });
+    assert_eq!(err_403.code, AppErrorCode::Forbidden);
+    assert!(!err_403.retryable);
+    assert!(err_403.message.contains("403"));
+
+    let err_400 = api_error_to_app_error(ApiError::Client {
+        status: 400,
+        body: "badRequest".to_string(),
+    });
+    assert_eq!(err_400.code, AppErrorCode::Forbidden);
+    assert!(!err_400.retryable);
+
+    let err_net = api_error_to_app_error(ApiError::Network("timeout".to_string()));
+    assert_eq!(err_net.code, AppErrorCode::Network);
+    assert!(err_net.retryable);
+
+    let err_503 = api_error_to_app_error(ApiError::Retryable {
+        status: 503,
+        body: "unavailable".to_string(),
+    });
+    assert_eq!(err_503.code, AppErrorCode::Network);
+    assert!(err_503.retryable);
+
+    let err_auth = api_error_to_app_error(ApiError::Unauthorized("revoked".to_string()));
+    assert_eq!(err_auth.code, AppErrorCode::Auth);
+    assert!(!err_auth.retryable);
 }

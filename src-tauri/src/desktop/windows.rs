@@ -3,8 +3,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use tauri::window::Color;
 use tauri::{
-    AppHandle, Emitter, LogicalPosition, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
-    WindowEvent,
+    AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, WebviewUrl, WebviewWindow,
+    WebviewWindowBuilder, WindowEvent,
 };
 
 use crate::desktop::theme::{read_windows_theme, resolve_pill_is_dark};
@@ -13,11 +13,11 @@ use crate::models::{
 };
 use crate::state::AppState;
 
-const POPOVER_W: f64 = 368.0;
-const POPOVER_H: f64 = 492.0;
+const POPOVER_W: f64 = 380.0;
+const POPOVER_H: f64 = 540.0;
 const POPOVER_MARGIN: f64 = 12.0;
 const QUICKADD_W: f64 = 540.0;
-const QUICKADD_H: f64 = 260.0;
+const QUICKADD_H: f64 = 360.0;
 const BLUR_HIDE_GRACE_MS: u64 = 150;
 const TOGGLE_DEBOUNCE_MS: u64 = 180;
 const BLUR_REOPEN_GUARD_MS: u64 = 260;
@@ -103,11 +103,30 @@ fn logical_work_area(app: &AppHandle) -> (f64, f64, f64, f64) {
     (0.0, 0.0, 1280.0, 720.0)
 }
 
-fn popover_position(app: &AppHandle) -> (f64, f64) {
+pub fn clamp_popover_bounds(wa_x: f64, wa_y: f64, wa_w: f64, wa_h: f64) -> (f64, f64, f64, f64) {
+    let w = (wa_w - POPOVER_MARGIN * 2.0).min(POPOVER_W).max(320.0);
+    let h = (wa_h - POPOVER_MARGIN * 2.0).min(POPOVER_H).max(360.0);
+    let x = (wa_x + wa_w - w - POPOVER_MARGIN).max(wa_x + POPOVER_MARGIN);
+    let y = (wa_y + wa_h - h - POPOVER_MARGIN).max(wa_y + POPOVER_MARGIN);
+    (x, y, w, h)
+}
+
+pub fn clamp_quickadd_bounds(wa_x: f64, wa_y: f64, wa_w: f64, wa_h: f64) -> (f64, f64, f64, f64) {
+    let w = QUICKADD_W.min((wa_w - 24.0).max(320.0));
+    let h = QUICKADD_H.min((wa_h - 24.0).max(240.0));
+    let x = (wa_x + (wa_w - w) * 0.5).max(wa_x + 12.0);
+    let y = (wa_y + (wa_h - h) * 0.28).max(wa_y + 12.0);
+    (x, y, w, h)
+}
+
+fn popover_bounds(app: &AppHandle) -> (f64, f64, f64, f64) {
     let (wa_x, wa_y, wa_w, wa_h) = logical_work_area(app);
-    let x = (wa_x + wa_w - POPOVER_W - POPOVER_MARGIN).max(wa_x + POPOVER_MARGIN);
-    let y = (wa_y + wa_h - POPOVER_H - POPOVER_MARGIN).max(wa_y + POPOVER_MARGIN);
-    (x, y)
+    clamp_popover_bounds(wa_x, wa_y, wa_w, wa_h)
+}
+
+fn quickadd_bounds(app: &AppHandle) -> (f64, f64, f64, f64) {
+    let (wa_x, wa_y, wa_w, wa_h) = logical_work_area(app);
+    clamp_quickadd_bounds(wa_x, wa_y, wa_w, wa_h)
 }
 
 fn attach_popover_events(win: &WebviewWindow, app: &AppHandle) {
@@ -170,11 +189,11 @@ fn attach_quickadd_blur_destroy(win: &WebviewWindow, app: &AppHandle) {
 }
 
 fn build_popover_window(app: &AppHandle, visible: bool) -> Result<WebviewWindow, AppError> {
-    let (x, y) = popover_position(app);
+    let (x, y, w, h) = popover_bounds(app);
     let bg = resolve_window_bg_color(app);
     let win = WebviewWindowBuilder::new(app, "popover", WebviewUrl::App("popover.html".into()))
         .title("GCalender")
-        .inner_size(POPOVER_W, POPOVER_H)
+        .inner_size(w, h)
         .position(x, y)
         .decorations(false)
         .resizable(false)
@@ -204,10 +223,11 @@ fn show_popover_on_main(
     POPOVER_FOCUS_GEN.fetch_add(1, Ordering::SeqCst);
     let bg = resolve_window_bg_color(app);
     let animate = popover_animate_enabled(app);
-    let (x, y) = popover_position(app);
+    let (x, y, w, h) = popover_bounds(app);
 
     if let Some(win) = app.get_webview_window("popover") {
         let _ = win.set_background_color(Some(bg));
+        let _ = win.set_size(LogicalSize::new(w, h));
         let _ = win.set_position(LogicalPosition::new(x, y));
         let _ = win.unminimize();
         let _ = win.show();
@@ -282,6 +302,9 @@ fn build_or_focus_on_main(
     if let Some(win) = app.get_webview_window(label) {
         if kind == WindowKind::Quickadd {
             QUICKADD_FOCUS_GEN.fetch_add(1, Ordering::SeqCst);
+            let (x, y, w, h) = quickadd_bounds(app);
+            let _ = win.set_size(LogicalSize::new(w, h));
+            let _ = win.set_position(LogicalPosition::new(x, y));
         }
 
         let _ = win.set_background_color(Some(resolve_window_bg_color(app)));
@@ -308,7 +331,6 @@ fn build_or_focus_on_main(
         }
     }
 
-    let (wa_x, wa_y, wa_w, wa_h) = logical_work_area(app);
     let bg = resolve_window_bg_color(app);
 
     match kind {
@@ -327,8 +349,7 @@ fn build_or_focus_on_main(
         WindowKind::Popover => unreachable!("handled above"),
         WindowKind::Quickadd => {
             QUICKADD_FOCUS_GEN.fetch_add(1, Ordering::SeqCst);
-            let x = (wa_x + (wa_w - QUICKADD_W) * 0.5).max(wa_x);
-            let y = (wa_y + (wa_h - QUICKADD_H) * 0.28).max(wa_y);
+            let (x, y, w, h) = quickadd_bounds(app);
 
             let win = WebviewWindowBuilder::new(
                 app,
@@ -336,7 +357,7 @@ fn build_or_focus_on_main(
                 WebviewUrl::App("quickadd.html".into()),
             )
             .title("GCalender Quick-Add")
-            .inner_size(QUICKADD_W, QUICKADD_H)
+            .inner_size(w, h)
             .position(x, y)
             .decorations(false)
             .resizable(false)
