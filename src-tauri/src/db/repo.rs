@@ -1,4 +1,5 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Mutex};
 
 use chrono::{DateTime, Duration, Utc};
 use rusqlite::{params, OptionalExtension, Row, TransactionBehavior};
@@ -8,11 +9,11 @@ use uuid::Uuid;
 use crate::db::{sanitize_fts_query, Db};
 use crate::models::{
     AccessRole, AppError, AppSettings, Attendee, CalendarRecord, ConflictEntityType,
-    ConflictStatus, EventRecord, EventStatus, FtsSearchResult, MigrationResultDto, Provenance,
-    ReminderRule, RsvpStatus, SendUpdates, SnoozedReminderRecord, SyncConflictDto, TaskListRecord,
-    TaskRecord, TaskStatus,
+    ConflictStatus, EditScope, EventRecord, EventStatus, FtsSearchResult, MigrationResultDto,
+    Provenance, ReminderRule, RsvpStatus, SendUpdates, SnoozedReminderRecord, SyncConflictDto,
+    TaskListRecord, TaskRecord, TaskStatus, UpdateTaskInput,
 };
-use crate::recurrence::{build_event_instance, SplitPlan};
+use crate::recurrence::{build_event_instance, plan_event_delete, SplitPlan};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -332,9 +333,38 @@ fn replace_json_id(val: &mut serde_json::Value, old_id: &str, new_id: &str) -> b
     changed
 }
 
+fn resolve_id_in_map(map: &HashMap<String, String>, id: &str) -> String {
+    let mut cur = id;
+    for _ in 0..8 {
+        let Some(next) = map.get(cur) else {
+            break;
+        };
+        if next == cur {
+            break;
+        }
+        cur = next.as_str();
+    }
+    cur.to_string()
+}
+
+fn resolve_remapped_id(lock: &Arc<Mutex<HashMap<String, String>>>, id: &str) -> String {
+    let Ok(guard) = lock.lock() else {
+        return id.to_string();
+    };
+    resolve_id_in_map(&guard, id)
+}
+
 impl Db {
     fn lock_conn(&self) -> Result<std::sync::MutexGuard<'_, rusqlite::Connection>, AppError> {
         self.conn.lock().map_err(|_| AppError::db("DB mutex poisoned"))
+    }
+
+    pub fn resolve_event_id(&self, id: &str) -> String {
+        resolve_remapped_id(&self.remapped_event_ids, id)
+    }
+
+    pub fn resolve_task_id(&self, id: &str) -> String {
+        resolve_remapped_id(&self.remapped_task_ids, id)
     }
 
     // -------------------------------------------------------------------------
@@ -495,21 +525,169 @@ impl Db {
 
     pub fn apply_split_plan(&self, plan: &SplitPlan) -> Result<(), AppError> {
         let mut conn = self.lock_conn()?;
+        let remap_snapshot = self
+            .remapped_event_ids
+            .lock()
+            .map_err(|_| AppError::db("Remap mutex poisoned"))?
+            .clone();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let now = now_utc_iso();
-        for ev in &plan.upsert_events {
-            upsert_event_conn(&tx, ev)?;
-        }
-        for id in &plan.soft_delete_event_ids {
-            tx.execute(
-                "UPDATE events SET status = 'cancelled', deleted_at = ?2, updated_at = ?2 WHERE id = ?1",
-                params![id, now],
-            )?;
-        }
-        for op in &plan.queue_ops {
-            insert_sync_op_conn(&tx, op, &now)?;
-        }
+        apply_split_plan_in_tx(&tx, &remap_snapshot, plan, &now)?;
         tx.commit()?;
+        Ok(())
+    }
+
+    pub fn delete_event_atomically(
+        &self,
+        event_id: &str,
+        scope: EditScope,
+        instance_start: Option<&str>,
+        send_updates: Option<SendUpdates>,
+    ) -> Result<SplitPlan, AppError> {
+        let mut conn = self.lock_conn()?;
+        let remap_snapshot = self
+            .remapped_event_ids
+            .lock()
+            .map_err(|_| AppError::db("Event remap mutex poisoned"))?
+            .clone();
+        let resolved_id = resolve_id_in_map(&remap_snapshot, event_id);
+
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let target = tx
+            .query_row(
+                "SELECT * FROM events WHERE id = ?1 AND deleted_at IS NULL",
+                params![&resolved_id],
+                map_event_row,
+            )
+            .optional()?
+            .ok_or_else(|| AppError::not_found("Event not found"))?;
+
+        if let Some(cal) = tx
+            .query_row(
+                "SELECT * FROM calendars WHERE id = ?1 AND deleted_at IS NULL",
+                params![&target.calendar_id],
+                map_calendar_row,
+            )
+            .optional()?
+        {
+            if matches!(
+                cal.access_role,
+                AccessRole::Reader | AccessRole::FreeBusyReader
+            ) {
+                return Err(AppError::forbidden(
+                    "Cannot delete events on a read-only calendar",
+                ));
+            }
+        }
+
+        let maybe_master = match &target.recurring_event_id {
+            Some(mid) => {
+                let resolved_mid = resolve_id_in_map(&remap_snapshot, mid);
+                tx.query_row(
+                    "SELECT * FROM events WHERE id = ?1 AND deleted_at IS NULL",
+                    params![resolved_mid],
+                    map_event_row,
+                )
+                .optional()?
+            }
+            None => None,
+        };
+        let master_id = target
+            .recurring_event_id
+            .as_deref()
+            .unwrap_or(&target.id);
+        let all_exceptions = {
+            let mut stmt = tx.prepare(
+                "SELECT * FROM events
+                 WHERE recurring_event_id = ?1 AND deleted_at IS NULL
+                 ORDER BY original_start_time ASC",
+            )?;
+            let rows = stmt.query_map(params![master_id], map_event_row)?;
+            let mut list = Vec::new();
+            for row in rows {
+                list.push(row?);
+            }
+            list
+        };
+
+        let now = now_utc_iso();
+        let plan = plan_event_delete(
+            &target,
+            maybe_master.as_ref(),
+            &all_exceptions,
+            scope,
+            instance_start,
+            send_updates,
+            &now,
+        )?;
+        apply_split_plan_in_tx(&tx, &remap_snapshot, &plan, &now)?;
+
+        let effective_all = scope == EditScope::All
+            || (target.rrule.is_none() && target.recurring_event_id.is_none());
+        if effective_all {
+            if plan.resulting_event_id.starts_with("local_") {
+                tx.execute(
+                    "DELETE FROM sync_queue
+                     WHERE txn_group_id IN (
+                         SELECT DISTINCT txn_group_id FROM sync_queue
+                         WHERE entity_type = 'event' AND entity_id = ?1
+                     )",
+                    params![&plan.resulting_event_id],
+                )?;
+            }
+            if target.id.starts_with("local_") && target.id != plan.resulting_event_id {
+                tx.execute(
+                    "DELETE FROM sync_queue
+                     WHERE txn_group_id IN (
+                         SELECT DISTINCT txn_group_id FROM sync_queue
+                         WHERE entity_type = 'event' AND entity_id = ?1
+                     )",
+                    params![&target.id],
+                )?;
+            }
+        }
+
+        tx.commit()?;
+        Ok(plan)
+    }
+
+    pub fn merge_remote_event_metadata(&self, remote_ev: &EventRecord) -> Result<(), AppError> {
+        let conn = self.lock_conn()?;
+        conn.execute(
+            "UPDATE events
+             SET etag = ?1,
+                 ical_uid = COALESCE(ical_uid, ?2),
+                 conference_url = COALESCE(conference_url, ?3),
+                 conference_data_json = COALESCE(conference_data_json, ?4),
+                 pending_meet = 0,
+                 pending_send_updates = NULL
+             WHERE id = ?5",
+            params![
+                remote_ev.etag,
+                remote_ev.ical_uid,
+                remote_ev.conference_url,
+                remote_ev.conference_data_json,
+                remote_ev.id,
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn merge_remote_task_metadata(&self, remote_task: &TaskRecord) -> Result<(), AppError> {
+        let conn = self.lock_conn()?;
+        conn.execute(
+            "UPDATE tasks
+             SET etag = ?1,
+                 position = CASE WHEN trim(position) = '' THEN ?2 ELSE position END,
+                 parent_task_id = COALESCE(parent_task_id, ?3)
+             WHERE id = ?4",
+            params![
+                remote_task.etag,
+                remote_task.position,
+                remote_task.parent_task_id,
+                remote_task.id,
+            ],
+        )?;
         Ok(())
     }
 
@@ -708,14 +886,18 @@ impl Db {
         &self,
         now_utc: &str,
     ) -> Result<Vec<SnoozedReminderRecord>, AppError> {
+        let now_dt = DateTime::parse_from_rfc3339(now_utc.trim())
+            .map(|dt| dt.with_timezone(&Utc))
+            .map_err(|_| AppError::validation("Invalid RFC 3339 timestamp for snooze check"))?;
+        let now_ms = now_dt.timestamp_millis();
+
         let conn = self.lock_conn()?;
         let mut stmt = conn.prepare(
             "SELECT id, event_id, instance_start, fire_at, fired, created_at
              FROM snoozed_reminders
-             WHERE fired = 0 AND fire_at <= ?1
-             ORDER BY fire_at ASC",
+             WHERE fired = 0",
         )?;
-        let rows = stmt.query_map(params![now_utc], |row| {
+        let rows = stmt.query_map([], |row| {
             Ok(SnoozedReminderRecord {
                 id: row.get(0)?,
                 event_id: row.get(1)?,
@@ -725,11 +907,18 @@ impl Db {
                 created_at: row.get(5)?,
             })
         })?;
-        let mut out = Vec::new();
+        let mut due_with_ts: Vec<(i64, SnoozedReminderRecord)> = Vec::new();
         for row in rows {
-            out.push(row?);
+            let rec = row?;
+            if let Ok(fire_dt) = DateTime::parse_from_rfc3339(rec.fire_at.trim()) {
+                let fire_ms = fire_dt.with_timezone(&Utc).timestamp_millis();
+                if fire_ms <= now_ms {
+                    due_with_ts.push((fire_ms, rec));
+                }
+            }
         }
-        Ok(out)
+        due_with_ts.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.created_at.cmp(&b.1.created_at)));
+        Ok(due_with_ts.into_iter().map(|(_, rec)| rec).collect())
     }
 
     pub fn mark_snoozed_fired(&self, id: &str) -> Result<(), AppError> {
@@ -836,6 +1025,126 @@ impl Db {
         upsert_task_conn(&conn, task)
     }
 
+    fn with_resolved_task_tx<T, F>(&self, raw_task_id: &str, f: F) -> Result<T, AppError>
+    where
+        F: FnOnce(&rusqlite::Transaction<'_>, &mut TaskRecord, &str) -> Result<T, AppError>,
+    {
+        let mut conn = self.lock_conn()?;
+        let resolved_id = {
+            let remap_guard = self
+                .remapped_task_ids
+                .lock()
+                .map_err(|_| AppError::db("Task remap mutex poisoned"))?;
+            resolve_id_in_map(&remap_guard, raw_task_id)
+        };
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mut task = tx
+            .query_row(
+                "SELECT * FROM tasks WHERE id = ?1 AND deleted_at IS NULL",
+                params![&resolved_id],
+                map_task_row,
+            )
+            .optional()?
+            .ok_or_else(|| AppError::not_found("Task not found"))?;
+        let now = now_utc_iso();
+        let res = f(&tx, &mut task, &now)?;
+        tx.commit()?;
+        Ok(res)
+    }
+
+    pub fn toggle_task_atomically(
+        &self,
+        task_id: &str,
+        completed: bool,
+    ) -> Result<TaskRecord, AppError> {
+        self.with_resolved_task_tx(task_id, |tx, task, now| {
+            task.status = if completed {
+                TaskStatus::Completed
+            } else {
+                TaskStatus::NeedsAction
+            };
+            task.completed_at = if completed {
+                Some(now.to_string())
+            } else {
+                None
+            };
+            task.updated_at = now.to_string();
+            upsert_task_conn(tx, task)?;
+            if task.provenance == Provenance::Google {
+                enqueue_task_patch_in_tx(tx, task, now)?;
+            }
+            Ok(task.clone())
+        })
+    }
+
+    pub fn update_task_atomically(&self, input: &UpdateTaskInput) -> Result<TaskRecord, AppError> {
+        self.with_resolved_task_tx(&input.task_id, |tx, task, now| {
+            if let Some(title) = &input.title {
+                let trimmed = title.trim().to_string();
+                if trimmed.is_empty() {
+                    return Err(AppError::validation("Task title cannot be empty"));
+                }
+                task.title = trimmed;
+            }
+            if let Some(notes) = &input.notes {
+                task.notes = notes.clone();
+            }
+            if input.clear_due_date == Some(true) {
+                task.due_date = None;
+            } else if let Some(due) = &input.due_date {
+                task.due_date = Some(due.clone());
+            }
+            if let Some(status) = input.status {
+                task.status = status;
+                task.completed_at = if status == TaskStatus::Completed {
+                    Some(now.to_string())
+                } else {
+                    None
+                };
+            }
+            task.updated_at = now.to_string();
+            upsert_task_conn(tx, task)?;
+            if task.provenance == Provenance::Google {
+                enqueue_task_patch_in_tx(tx, task, now)?;
+            }
+            Ok(task.clone())
+        })
+    }
+
+    pub fn delete_task_atomically(&self, task_id: &str) -> Result<TaskRecord, AppError> {
+        self.with_resolved_task_tx(task_id, |tx, task, now| {
+            tx.execute(
+                "UPDATE tasks SET deleted_at = ?2, updated_at = ?2 WHERE id = ?1",
+                params![&task.id, now],
+            )?;
+            if task.provenance == Provenance::Google {
+                if task.id.starts_with("local_") {
+                    tx.execute(
+                        "DELETE FROM sync_queue WHERE entity_type = 'task' AND entity_id = ?1",
+                        params![&task.id],
+                    )?;
+                } else {
+                    insert_sync_op_conn(
+                        tx,
+                        &NewSyncQueueOp {
+                            txn_group_id: Uuid::new_v4().to_string(),
+                            step_index: 0,
+                            entity_type: SyncQueueEntity::Task,
+                            entity_id: task.id.clone(),
+                            action: SyncQueueAction::Delete,
+                            payload_json: serde_json::json!({
+                                "taskListId": task.task_list_id,
+                            })
+                            .to_string(),
+                        },
+                        now,
+                    )?;
+                }
+            }
+            Ok(task.clone())
+        })
+    }
+
     pub fn migrate_local_atomically(
         &self,
         target_cal_id: Option<&str>,
@@ -895,7 +1204,7 @@ impl Db {
              WHERE deleted_at IS NULL
                AND status = 'needsAction'
                AND due_date IS NOT NULL
-               AND due_date <= ?1
+               AND substr(due_date, 1, 10) <= ?1
              ORDER BY due_date ASC, position ASC",
         )?;
         let rows = stmt.query_map(params![date_ymd], map_task_row)?;
@@ -981,6 +1290,15 @@ impl Db {
         Ok(())
     }
 
+    pub fn mark_sync_op_pending(&self, op_id: &str) -> Result<(), AppError> {
+        let conn = self.lock_conn()?;
+        conn.execute(
+            "UPDATE sync_queue SET status = 'pending', updated_at = ?2 WHERE id = ?1 AND status = 'in_flight'",
+            params![op_id, now_utc_iso()],
+        )?;
+        Ok(())
+    }
+
     pub fn delete_sync_op(&self, op_id: &str) -> Result<(), AppError> {
         let conn = self.lock_conn()?;
         conn.execute("DELETE FROM sync_queue WHERE id = ?1", params![op_id])?;
@@ -1040,6 +1358,114 @@ impl Db {
             )
             .optional()?;
         Ok(exists.is_some())
+    }
+
+    pub fn has_pending_create_for_entity(
+        &self,
+        entity_type: SyncQueueEntity,
+        entity_id: &str,
+    ) -> Result<bool, AppError> {
+        let conn = self.lock_conn()?;
+        let exists: Option<i64> = conn
+            .query_row(
+                "SELECT 1 FROM sync_queue
+                 WHERE entity_type = ?1 AND entity_id = ?2 AND action = 'create'
+                   AND status IN ('pending', 'failed', 'in_flight')
+                 LIMIT 1",
+                params![entity_type.as_str(), entity_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(exists.is_some())
+    }
+
+    pub fn has_other_pending_queue_for_entity(
+        &self,
+        entity_type: SyncQueueEntity,
+        entity_id: &str,
+        exclude_op_id: &str,
+    ) -> Result<bool, AppError> {
+        let conn = self.lock_conn()?;
+        let exists: Option<i64> = conn
+            .query_row(
+                "SELECT 1 FROM sync_queue
+                 WHERE entity_type = ?1 AND entity_id = ?2 AND id != ?3 AND status != 'blocked'
+                 LIMIT 1",
+                params![entity_type.as_str(), entity_id, exclude_op_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(exists.is_some())
+    }
+
+    pub fn refresh_pending_patch_etags_for_entity(
+        &self,
+        entity_id: &str,
+        old_etag: Option<&str>,
+        new_etag: Option<&str>,
+        source_calendar_id_if_moved: Option<&str>,
+    ) -> Result<(), AppError> {
+        if new_etag.is_none() && source_calendar_id_if_moved.is_none() {
+            return Ok(());
+        }
+        let mut conn = self.lock_conn()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let rows: Vec<(String, String)> = {
+            let mut stmt = tx.prepare(
+                "SELECT id, payload_json FROM sync_queue
+                 WHERE entity_type = 'event' AND entity_id = ?1
+                   AND action IN ('patch', 'update')
+                   AND status IN ('pending', 'failed')",
+            )?;
+            let mapped = stmt.query_map(params![entity_id], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            let mut list = Vec::new();
+            for row in mapped {
+                list.push(row?);
+            }
+            list
+        };
+        for (qid, payload_raw) in rows {
+            if let Ok(mut payload) = serde_json::from_str::<serde_json::Value>(&payload_raw) {
+                let mut changed = false;
+                if let Some(et) = new_etag {
+                    let cur_exp = payload.get("expectedEtag").and_then(|v| v.as_str());
+                    let matches_old = old_etag.is_some() && cur_exp == old_etag;
+                    if (cur_exp.is_none() || matches_old) && cur_exp != Some(et) {
+                        payload["expectedEtag"] = serde_json::json!(et);
+                        changed = true;
+                    }
+                    if let Some(ev_obj) = payload.get_mut("event").and_then(|v| v.as_object_mut()) {
+                        let ev_etag = ev_obj.get("etag").and_then(|v| v.as_str());
+                        let ev_matches_old = old_etag.is_some() && ev_etag == old_etag;
+                        if (ev_etag.is_none() || ev_matches_old) && ev_etag != Some(et) {
+                            ev_obj.insert("etag".to_string(), serde_json::json!(et));
+                            changed = true;
+                        }
+                    }
+                }
+                if let Some(src) = source_calendar_id_if_moved {
+                    let cal_matches =
+                        payload.get("calendarId").and_then(|v| v.as_str()) == Some(src);
+                    let has_src = payload
+                        .get("sourceCalendarId")
+                        .and_then(|v| v.as_str())
+                        .is_some_and(|s| !s.is_empty());
+                    if !cal_matches && !has_src {
+                        payload["sourceCalendarId"] = serde_json::json!(src);
+                        changed = true;
+                    }
+                }
+                if changed {
+                    let updated = serde_json::to_string(&payload)?;
+                    tx.execute(
+                        "UPDATE sync_queue SET payload_json = ?2 WHERE id = ?1",
+                        params![qid, updated],
+                    )?;
+                }
+            }
+        }
+        tx.commit()?;
+        Ok(())
     }
 
     pub fn delete_sync_ops_for_entity(
@@ -1202,6 +1628,15 @@ impl Db {
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         tx.execute_batch("PRAGMA defer_foreign_keys = ON;")?;
 
+        let both_exist: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM events WHERE id = ?1) AND EXISTS(SELECT 1 FROM events WHERE id = ?2)",
+            params![old_id, new_id],
+            |r| r.get(0),
+        )?;
+        if both_exist {
+            tx.execute("DELETE FROM events WHERE id = ?1", params![new_id])?;
+        }
+
         tx.execute(
             "UPDATE events SET id = ?2 WHERE id = ?1",
             params![old_id, new_id],
@@ -1256,6 +1691,9 @@ impl Db {
         )?;
 
         tx.commit()?;
+        if let Ok(mut map) = self.remapped_event_ids.lock() {
+            map.insert(old_id.to_string(), new_id.to_string());
+        }
         Ok(())
     }
 
@@ -1266,6 +1704,15 @@ impl Db {
         let mut conn = self.lock_conn()?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         tx.execute_batch("PRAGMA defer_foreign_keys = ON;")?;
+
+        let both_exist: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM tasks WHERE id = ?1) AND EXISTS(SELECT 1 FROM tasks WHERE id = ?2)",
+            params![old_id, new_id],
+            |r| r.get(0),
+        )?;
+        if both_exist {
+            tx.execute("DELETE FROM tasks WHERE id = ?1", params![new_id])?;
+        }
 
         tx.execute(
             "UPDATE tasks SET id = ?2 WHERE id = ?1",
@@ -1309,6 +1756,9 @@ impl Db {
         )?;
 
         tx.commit()?;
+        if let Ok(mut map) = self.remapped_task_ids.lock() {
+            map.insert(old_id.to_string(), new_id.to_string());
+        }
         Ok(())
     }
 
@@ -1556,6 +2006,132 @@ impl Db {
 
         Ok(FtsSearchResult { events, tasks })
     }
+}
+
+fn apply_split_plan_in_tx(
+    tx: &rusqlite::Transaction<'_>,
+    remap_snapshot: &HashMap<String, String>,
+    plan: &SplitPlan,
+    now: &str,
+) -> Result<(), AppError> {
+    let mut adopted_etags: HashMap<String, String> = HashMap::new();
+
+    for orig_ev in &plan.upsert_events {
+        let mut ev = orig_ev.clone();
+        let resolved_id = resolve_id_in_map(remap_snapshot, &ev.id);
+        let was_remapped = resolved_id != ev.id;
+        if was_remapped {
+            ev.id = resolved_id;
+        }
+        if let Some(rec_id) = &ev.recurring_event_id {
+            let resolved_rec = resolve_id_in_map(remap_snapshot, rec_id);
+            if resolved_rec != *rec_id {
+                ev.recurring_event_id = Some(resolved_rec);
+            }
+        }
+        if was_remapped && ev.etag.is_none() {
+            if let Some((db_etag, db_ical, db_conf_url, db_conf_json)) = tx
+                .query_row(
+                    "SELECT etag, ical_uid, conference_url, conference_data_json FROM events WHERE id = ?1",
+                    params![&ev.id],
+                    |r| {
+                        Ok((
+                            r.get::<_, Option<String>>(0)?,
+                            r.get::<_, Option<String>>(1)?,
+                            r.get::<_, Option<String>>(2)?,
+                            r.get::<_, Option<String>>(3)?,
+                        ))
+                    },
+                )
+                .optional()?
+            {
+                if let Some(et) = db_etag {
+                    adopted_etags.insert(ev.id.clone(), et.clone());
+                    ev.etag = Some(et);
+                }
+                if ev.ical_uid.is_none() {
+                    ev.ical_uid = db_ical;
+                }
+                if ev.conference_url.is_none() {
+                    ev.conference_url = db_conf_url;
+                }
+                if ev.conference_data_json.is_none() {
+                    ev.conference_data_json = db_conf_json;
+                }
+            }
+        }
+        upsert_event_conn(tx, &ev)?;
+    }
+
+    for id in &plan.soft_delete_event_ids {
+        let resolved_id = resolve_id_in_map(remap_snapshot, id);
+        tx.execute(
+            "UPDATE events SET status = 'cancelled', deleted_at = ?2, updated_at = ?2 WHERE id = ?1",
+            params![resolved_id, now],
+        )?;
+    }
+
+    for orig_op in &plan.queue_ops {
+        let mut op = orig_op.clone();
+        op.entity_id = resolve_id_in_map(remap_snapshot, &op.entity_id);
+        if !remap_snapshot.is_empty() || adopted_etags.contains_key(&op.entity_id) {
+            if let Ok(mut json) = serde_json::from_str::<serde_json::Value>(&op.payload_json) {
+                let mut changed = false;
+                let mut keys_checked: HashSet<String> = HashSet::new();
+                for old_k in remap_snapshot.keys() {
+                    if keys_checked.insert(old_k.clone()) && op.payload_json.contains(old_k.as_str()) {
+                        let resolved_v = resolve_id_in_map(remap_snapshot, old_k);
+                        if replace_json_id(&mut json, old_k, &resolved_v) {
+                            changed = true;
+                        }
+                    }
+                }
+                if matches!(op.action, SyncQueueAction::Patch | SyncQueueAction::Update) {
+                    if let Some(et) = adopted_etags.get(&op.entity_id) {
+                        if json.get("expectedEtag").and_then(|v| v.as_str()).is_none() {
+                            json["expectedEtag"] = serde_json::json!(et);
+                            changed = true;
+                        }
+                        if let Some(ev_obj) = json.get_mut("event").and_then(|v| v.as_object_mut()) {
+                            if ev_obj.get("etag").and_then(|v| v.as_str()).is_none() {
+                                ev_obj.insert("etag".to_string(), serde_json::json!(et));
+                                changed = true;
+                            }
+                        }
+                    }
+                }
+                if changed {
+                    op.payload_json = serde_json::to_string(&json)?;
+                }
+            }
+        }
+        insert_sync_op_conn(tx, &op, now)?;
+    }
+
+    Ok(())
+}
+
+fn enqueue_task_patch_in_tx(
+    tx: &rusqlite::Transaction<'_>,
+    task: &TaskRecord,
+    now: &str,
+) -> Result<(), AppError> {
+    insert_sync_op_conn(
+        tx,
+        &NewSyncQueueOp {
+            txn_group_id: Uuid::new_v4().to_string(),
+            step_index: 0,
+            entity_type: SyncQueueEntity::Task,
+            entity_id: task.id.clone(),
+            action: SyncQueueAction::Patch,
+            payload_json: serde_json::json!({
+                "taskListId": task.task_list_id,
+                "task": task,
+            })
+            .to_string(),
+        },
+        now,
+    )
 }
 
 fn insert_sync_op_conn(

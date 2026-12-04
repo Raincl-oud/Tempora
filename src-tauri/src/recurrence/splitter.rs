@@ -98,20 +98,24 @@ fn apply_update_fields(ev: &mut EventRecord, input: &UpdateEventInput, now_iso: 
     if let Some(location) = &input.location {
         ev.location = location.clone();
     }
+    if let Some(is_all_day) = input.is_all_day {
+        ev.is_all_day = is_all_day;
+    }
     if let Some(start_at) = &input.start_at {
-        ev.start_at = start_at.clone();
+        ev.start_at = canonical_start_key(start_at, ev.is_all_day);
+    } else if input.is_all_day.is_some() {
+        ev.start_at = canonical_start_key(&ev.start_at, ev.is_all_day);
     }
     if let Some(end_at) = &input.end_at {
-        ev.end_at = end_at.clone();
+        ev.end_at = canonical_start_key(end_at, ev.is_all_day);
+    } else if input.is_all_day.is_some() {
+        ev.end_at = canonical_start_key(&ev.end_at, ev.is_all_day);
     }
     if let Some(start_tz) = &input.start_tz {
         ev.start_tz = start_tz.clone();
     }
     if let Some(end_tz) = &input.end_tz {
         ev.end_tz = end_tz.clone();
-    }
-    if let Some(is_all_day) = input.is_all_day {
-        ev.is_all_day = is_all_day;
     }
     if input.clear_color_id == Some(true) {
         ev.color_id = None;
@@ -330,15 +334,22 @@ fn compute_shifted_occurrence_end(master: &EventRecord, orig_key: &str) -> Strin
     master.end_at.clone()
 }
 
-fn event_to_sync_payload(ev: &EventRecord) -> String {
-    json!({
+fn event_to_sync_payload_with_source(ev: &EventRecord, source_calendar_id: Option<&str>) -> String {
+    let mut payload = json!({
         "calendarId": ev.calendar_id,
         "event": ev,
         "createMeet": ev.pending_meet,
         "sendUpdates": ev.pending_send_updates.map(|s| s.as_str()),
         "expectedEtag": ev.etag,
-    })
-    .to_string()
+    });
+    if let Some(src) = source_calendar_id {
+        payload["sourceCalendarId"] = json!(src);
+    }
+    payload.to_string()
+}
+
+fn event_to_sync_payload(ev: &EventRecord) -> String {
+    event_to_sync_payload_with_source(ev, None)
 }
 
 pub fn plan_event_update(
@@ -364,11 +375,14 @@ pub fn plan_event_update(
             } else {
                 target.clone()
             };
+            let original_calendar_id = master.calendar_id.clone();
             check_edit_permission(&master, input)?;
             apply_update_fields(&mut master, input, now_iso)?;
 
             let mut queue_ops = Vec::new();
             if master.provenance == Provenance::Google {
+                let source_cal = (master.calendar_id != original_calendar_id)
+                    .then_some(original_calendar_id.as_str());
                 let txn_group_id = Uuid::new_v4().to_string();
                 queue_ops.push(NewSyncQueueOp {
                     txn_group_id,
@@ -376,7 +390,7 @@ pub fn plan_event_update(
                     entity_type: SyncQueueEntity::Event,
                     entity_id: master.id.clone(),
                     action: SyncQueueAction::Patch,
-                    payload_json: event_to_sync_payload(&master),
+                    payload_json: event_to_sync_payload_with_source(&master, source_cal),
                 });
             }
 

@@ -1,8 +1,13 @@
 # Version Tracker
 
-Current: **0.30.7**
+Current: **0.31.10**
 
 ## History
+- 2026-12-05 | **0.31.10** (from 0.30.7) | `+0M +1m +3f` | Batch 4 fixes and Task Quick-Add selector
+  - `minor`: Tambah opsi Task dan animasi selektor 3 mode (Full/Minimal/Off) di popup mini toolbar taskbar
+  - `fix`: Kunci momentum/inertia wheel trackpad agar swipe horizontal tidak bergeser terus-menerus
+  - `fix`: Sinkronkan edit event setelah Quick Add ke Google Calendar dengan remap ID atomik, antrean edit concurrent, move lintas kalender, dan patch all-day/timed
+  - `fix`: Gunakan perbandingan timestamp lengkap (epoch & tanggal penuh) untuk seluruh pengingat agar tidak terpanggil di hari yang salah
 - 2026-12-04 | **0.30.7** (from 0.25.4) | `+0M +5m +3f` | Updated code/application
   - `fix`: Perbaiki popup taskbar mini toolbar terpotong di bagian atas dan hilangkan scrollbar luar viewport
   - `minor`: Kunci area header, Quick Add, dan judul Jadwal Mendatang agar hanya daftar item yang bisa di-scroll

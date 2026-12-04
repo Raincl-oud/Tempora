@@ -252,6 +252,13 @@ export interface DataChangedPayload {
   reason: string;
 }
 
+export interface EntityRemappedPayload {
+  entityType: 'event' | 'task';
+  oldId: string;
+  newId: string;
+  calendarId?: string | null;
+}
+
 export interface AttendeeInput {
   email: string;
   displayName?: string | null;

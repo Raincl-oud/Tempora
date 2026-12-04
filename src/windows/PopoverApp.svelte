@@ -2,6 +2,7 @@
   import { onMount } from 'svelte';
   import {
     AlarmClock,
+    AlignLeft,
     ArrowLeft,
     ArrowRight,
     Calendar,
@@ -33,15 +34,21 @@
 
   const d = $derived(i18n.dict);
 
+  type QuickCreateMode = 'timed' | 'allday' | 'task';
+  const MODE_ORDER: QuickCreateMode[] = ['timed', 'allday', 'task'];
+
   let quickStep = $state<1 | 2>(1);
   let quickTitle = $state('');
-  let step2AllDay = $state(false);
+  let step2Mode = $state<QuickCreateMode>('timed');
   let step2StartDate = $state('');
   let step2EndDate = $state('');
   let step2StartTime = $state('09:00');
   let step2EndTime = $state('10:00');
   let step2CalendarId = $state('');
   let step2Location = $state('');
+  let step2TaskDueDate = $state('');
+  let step2TaskListId = $state('');
+  let step2TaskNotes = $state('');
   let quickError = $state<string | null>(null);
 
   let quickInputEl: HTMLInputElement | undefined = $state();
@@ -78,10 +85,54 @@
     calendarOptions.find((o) => o.value === step2CalendarId)?.dotColor,
   );
 
+  const defaultTaskListId = $derived(
+    appStore.activeTaskListId ||
+      appStore.taskLists.find((l) => l.isDefault)?.id ||
+      appStore.taskLists[0]?.id ||
+      '',
+  );
+
+  const taskListOptions = $derived<DropdownOption[]>(
+    appStore.taskLists.map((list) => ({
+      value: list.id,
+      label: list.title,
+    })),
+  );
+
+  const segIndex = $derived<0 | 1 | 2>(
+    step2Mode === 'timed' ? 0 : step2Mode === 'allday' ? 1 : 2,
+  );
+
+  function resolveValidCalendarId(id: string): string {
+    if (id && writableCalendars.some((c) => c.id === id)) return id;
+    return defaultTargetCalendarId;
+  }
+
+  function resolveValidTaskListId(id: string): string {
+    if (id && appStore.taskLists.some((l) => l.id === id)) return id;
+    return defaultTaskListId;
+  }
+
+  $effect(() => {
+    const validCal = resolveValidCalendarId(step2CalendarId);
+    if (step2CalendarId !== validCal) {
+      step2CalendarId = validCal;
+    }
+    const validList = resolveValidTaskListId(step2TaskListId);
+    if (step2TaskListId !== validList) {
+      step2TaskListId = validList;
+    }
+  });
+
   function resetQuickAdd() {
     quickStep = 1;
     quickTitle = '';
+    step2Mode = 'timed';
+    step2CalendarId = defaultTargetCalendarId;
     step2Location = '';
+    step2TaskDueDate = '';
+    step2TaskListId = defaultTaskListId;
+    step2TaskNotes = '';
     quickError = null;
   }
 
@@ -240,20 +291,55 @@
       0,
     );
     const endDt = new Date(startDt.getTime() + 3600_000);
-    step2AllDay = false;
+    step2Mode = 'timed';
     step2StartDate = toLocalYmd(startDt);
     step2EndDate = step2StartDate;
     step2StartTime = `${pad2(startDt.getHours())}:00`;
     step2EndTime = `${pad2(endDt.getHours())}:00`;
-    step2CalendarId = defaultTargetCalendarId;
+    step2CalendarId = resolveValidCalendarId(defaultTargetCalendarId);
     step2Location = '';
+    step2TaskDueDate = toLocalYmd(now);
+    step2TaskListId = resolveValidTaskListId(step2TaskListId);
+    step2TaskNotes = '';
     quickError = null;
     quickStep = 2;
     requestAnimationFrame(() => step2TitleEl?.focus({ preventScroll: true }));
   }
 
+  function selectStep2Mode(nextMode: QuickCreateMode) {
+    step2Mode = nextMode;
+    quickError = null;
+    if (nextMode === 'timed') {
+      step2CalendarId = resolveValidCalendarId(step2CalendarId);
+      step2EndDate = step2StartDate;
+    } else if (nextMode === 'allday') {
+      step2CalendarId = resolveValidCalendarId(step2CalendarId);
+      if (!step2EndDate || step2EndDate < step2StartDate) {
+        step2EndDate = step2StartDate;
+      }
+    } else {
+      step2TaskListId = resolveValidTaskListId(step2TaskListId);
+    }
+  }
+
+  function handleSegKeyDown(e: KeyboardEvent) {
+    if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight' && e.key !== 'Home' && e.key !== 'End') {
+      return;
+    }
+    e.preventDefault();
+    let idx = MODE_ORDER.indexOf(step2Mode);
+    if (e.key === 'ArrowRight') idx = (idx + 1) % MODE_ORDER.length;
+    else if (e.key === 'ArrowLeft') idx = (idx - 1 + MODE_ORDER.length) % MODE_ORDER.length;
+    else if (e.key === 'Home') idx = 0;
+    else idx = MODE_ORDER.length - 1;
+    selectStep2Mode(MODE_ORDER[idx]);
+    const tablist = (e.currentTarget as HTMLElement | null)?.closest('[role="tablist"]');
+    const targetTab = tablist?.querySelectorAll<HTMLButtonElement>('[role="tab"]')[idx];
+    targetTab?.focus();
+  }
+
   function buildStep2Range(): { startAt: string; endAt: string } | null {
-    if (step2AllDay) {
+    if (step2Mode === 'allday') {
       const effEnd = step2EndDate || step2StartDate;
       if (!step2StartDate || effEnd < step2StartDate) return null;
       return {
@@ -295,6 +381,32 @@
       return;
     }
 
+    if (step2Mode === 'task') {
+      if (!isTauriRuntime()) return;
+      const listId = resolveValidTaskListId(step2TaskListId);
+      if (!listId) {
+        quickError = d.errors.saveFailed;
+        return;
+      }
+      creating = true;
+      try {
+        await ipc.createTask({
+          taskListId: listId,
+          title,
+          notes: step2TaskNotes.trim() || undefined,
+          dueDate: step2TaskDueDate || null,
+        });
+        resetQuickAdd();
+        await appStore.refreshTasks();
+        requestAnimationFrame(() => quickInputEl?.focus({ preventScroll: true }));
+      } catch {
+        quickError = d.errors.saveFailed;
+      } finally {
+        creating = false;
+      }
+      return;
+    }
+
     const range = buildStep2Range();
     if (!range) {
       quickError = d.editor.validationDateOrder;
@@ -302,8 +414,11 @@
     }
 
     if (!isTauriRuntime()) return;
-    const calId = step2CalendarId || defaultTargetCalendarId;
-    if (!calId) return;
+    const calId = resolveValidCalendarId(step2CalendarId);
+    if (!calId) {
+      quickError = d.errors.saveFailed;
+      return;
+    }
 
     creating = true;
     try {
@@ -315,7 +430,7 @@
         endAt: range.endAt,
         startTz: appStore.localTimeZone,
         endTz: appStore.localTimeZone,
-        isAllDay: step2AllDay,
+        isAllDay: step2Mode === 'allday',
         useDefaultReminders: true,
       });
       resetQuickAdd();
@@ -354,7 +469,7 @@
 <div class="h-full w-full overflow-hidden" style="background-color: var(--bg-canvas);">
   {#key showSeq}
     <div
-      class="{animateEntrance ? 'gm3-popover-surface' : 'instant-surface'} flex h-full w-full flex-col overflow-hidden border"
+      class="{animateEntrance ? 'gm3-popover-surface ' : ''}flex h-full w-full flex-col overflow-hidden border"
       style="background-color: var(--bg-canvas); border-color: var(--border-subtle); color: var(--text-primary);"
     >
       <!-- Fixed Header -->
@@ -606,125 +721,211 @@
               />
             </div>
 
-            <!-- Segmented Pill Toggle: Time Range vs All Day -->
+            <!-- 3-Mode Segmented Control: Time Range | All Day | Task -->
             <div
-              class="inline-flex w-full rounded-full border p-0.5 text-[11px] font-medium"
+              class="rounded-full border p-0.5 text-[11px] font-medium"
               style="background-color: var(--bg-elevated); border-color: var(--border-subtle);"
-              role="group"
-              aria-label={d.detail.schedule}
             >
-              <button
-                type="button"
-                aria-pressed={!step2AllDay}
-                onclick={() => {
-                  step2AllDay = false;
-                  step2EndDate = step2StartDate;
-                  quickError = null;
-                }}
-                class="flex-1 rounded-full py-1 text-center"
-                style={!step2AllDay
-                  ? 'background-color: var(--accent-container); color: var(--on-accent-container); font-weight: 600;'
-                  : 'color: var(--text-secondary);'}
-              >
-                {d.quickadd.timedRange}
-              </button>
-              <button
-                type="button"
-                aria-pressed={step2AllDay}
-                onclick={() => {
-                  step2AllDay = true;
-                  if (!step2EndDate || step2EndDate < step2StartDate) {
-                    step2EndDate = step2StartDate;
-                  }
-                  quickError = null;
-                }}
-                class="flex-1 rounded-full py-1 text-center"
-                style={step2AllDay
-                  ? 'background-color: var(--accent-container); color: var(--on-accent-container); font-weight: 600;'
-                  : 'color: var(--text-secondary);'}
-              >
-                {d.quickadd.allDay}
-              </button>
-            </div>
-
-            <!-- Date / Time Row -->
-            <div class="flex items-center gap-1.5">
-              <input
-                type="date"
-                bind:value={step2StartDate}
-                oninput={() => {
-                  if (!step2AllDay || !step2EndDate || step2EndDate < step2StartDate) {
-                    step2EndDate = step2StartDate;
-                  }
-                }}
-                aria-label={d.editor.startDate}
-                class="tabular-nums h-8 min-w-0 flex-1 rounded-lg border px-2 text-[11px]"
-                style="background-color: var(--bg-elevated); border-color: var(--border-subtle); color: var(--text-primary);"
-              />
-              {#if !step2AllDay}
-                <input
-                  type="time"
-                  bind:value={step2StartTime}
-                  aria-label={d.editor.startTime}
-                  class="tabular-nums h-8 w-[84px] shrink-0 rounded-lg border px-1.5 text-[11px]"
-                  style="background-color: var(--bg-elevated); border-color: var(--border-subtle); color: var(--text-primary);"
-                />
-                <span class="text-[11px]" style="color: var(--text-muted);">–</span>
-                <input
-                  type="time"
-                  bind:value={step2EndTime}
-                  aria-label={d.editor.endTime}
-                  class="tabular-nums h-8 w-[84px] shrink-0 rounded-lg border px-1.5 text-[11px]"
-                  style="background-color: var(--bg-elevated); border-color: var(--border-subtle); color: var(--text-primary);"
-                />
-              {:else}
-                <span class="text-[11px]" style="color: var(--text-muted);">–</span>
-                <input
-                  type="date"
-                  bind:value={step2EndDate}
-                  aria-label={d.editor.endDate}
-                  class="tabular-nums h-8 min-w-0 flex-1 rounded-lg border px-2 text-[11px]"
-                  style="background-color: var(--bg-elevated); border-color: var(--border-subtle); color: var(--text-primary);"
-                />
-              {/if}
-            </div>
-
-            <!-- Target Calendar -->
-            <Dropdown
-              size="sm"
-              fullWidth={true}
-              triggerClass="bg-[var(--bg-elevated)]"
-              ariaLabel={d.quickadd.targetCalendar}
-              value={step2CalendarId}
-              leadingDotColor={step2CalDot}
-              options={calendarOptions}
-              onChange={(v) => (step2CalendarId = v)}
-            />
-
-            <!-- Location + Save -->
-            <div class="flex items-center gap-1.5">
               <div
-                class="flex h-8 min-w-0 flex-1 items-center gap-1.5 rounded-lg border px-2"
-                style="background-color: var(--bg-elevated); border-color: var(--border-subtle);"
+                class="relative grid grid-cols-3"
+                role="tablist"
+                aria-label={d.detail.schedule}
               >
-                <MapPin size={13} class="shrink-0" style="color: var(--text-muted);" />
-                <input
-                  type="text"
-                  bind:value={step2Location}
-                  placeholder={d.quickadd.locationPlaceholder}
-                  class="min-w-0 flex-1 bg-transparent text-[12px] outline-none"
-                  style="color: var(--text-primary);"
-                />
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={step2Mode === 'timed'}
+                  tabindex={step2Mode === 'timed' ? 0 : -1}
+                  onclick={() => selectStep2Mode('timed')}
+                  onkeydown={handleSegKeyDown}
+                  class="gm3-seg-tab truncate rounded-full px-1 py-1 text-center font-medium"
+                  style="color: var(--text-secondary);"
+                >
+                  {d.quickadd.timedRange}
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={step2Mode === 'allday'}
+                  tabindex={step2Mode === 'allday' ? 0 : -1}
+                  onclick={() => selectStep2Mode('allday')}
+                  onkeydown={handleSegKeyDown}
+                  class="gm3-seg-tab truncate rounded-full px-1 py-1 text-center font-medium"
+                  style="color: var(--text-secondary);"
+                >
+                  {d.quickadd.allDay}
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={step2Mode === 'task'}
+                  tabindex={step2Mode === 'task' ? 0 : -1}
+                  onclick={() => selectStep2Mode('task')}
+                  onkeydown={handleSegKeyDown}
+                  class="gm3-seg-tab truncate rounded-full px-1 py-1 text-center font-medium"
+                  style="color: var(--text-secondary);"
+                >
+                  {d.quickadd.taskOption}
+                </button>
+
+                <div class="gm3-seg-active-layer" data-seg-index={segIndex} aria-hidden="true">
+                  <span class="truncate px-1 py-1 text-center font-medium">{d.quickadd.timedRange}</span>
+                  <span class="truncate px-1 py-1 text-center font-medium">{d.quickadd.allDay}</span>
+                  <span class="truncate px-1 py-1 text-center font-medium">{d.quickadd.taskOption}</span>
+                </div>
               </div>
-              <button
-                type="submit"
-                disabled={creating || !quickTitle.trim()}
-                class="gm3-pressable shrink-0 rounded-full px-3.5 py-1.5 text-[12px] font-semibold disabled:opacity-45"
-                style="background-color: var(--accent); color: var(--on-accent);"
-              >
-                {creating ? d.common.loading : d.common.save}
-              </button>
             </div>
+
+            {#key step2Mode}
+              <div class="gm3-seg-panel space-y-2">
+                {#if step2Mode !== 'task'}
+                  <!-- Date / Time Row -->
+                  <div class="flex items-center gap-1.5">
+                    <input
+                      type="date"
+                      bind:value={step2StartDate}
+                      oninput={() => {
+                        if (step2Mode !== 'allday' || !step2EndDate || step2EndDate < step2StartDate) {
+                          step2EndDate = step2StartDate;
+                        }
+                      }}
+                      aria-label={d.editor.startDate}
+                      class="tabular-nums h-8 min-w-0 flex-1 rounded-lg border px-2 text-[11px]"
+                      style="background-color: var(--bg-elevated); border-color: var(--border-subtle); color: var(--text-primary);"
+                    />
+                    {#if step2Mode === 'timed'}
+                      <input
+                        type="time"
+                        bind:value={step2StartTime}
+                        aria-label={d.editor.startTime}
+                        class="tabular-nums h-8 w-[84px] shrink-0 rounded-lg border px-1.5 text-[11px]"
+                        style="background-color: var(--bg-elevated); border-color: var(--border-subtle); color: var(--text-primary);"
+                      />
+                      <span class="text-[11px]" style="color: var(--text-muted);">–</span>
+                      <input
+                        type="time"
+                        bind:value={step2EndTime}
+                        aria-label={d.editor.endTime}
+                        class="tabular-nums h-8 w-[84px] shrink-0 rounded-lg border px-1.5 text-[11px]"
+                        style="background-color: var(--bg-elevated); border-color: var(--border-subtle); color: var(--text-primary);"
+                      />
+                    {:else}
+                      <span class="text-[11px]" style="color: var(--text-muted);">–</span>
+                      <input
+                        type="date"
+                        bind:value={step2EndDate}
+                        aria-label={d.editor.endDate}
+                        class="tabular-nums h-8 min-w-0 flex-1 rounded-lg border px-2 text-[11px]"
+                        style="background-color: var(--bg-elevated); border-color: var(--border-subtle); color: var(--text-primary);"
+                      />
+                    {/if}
+                  </div>
+
+                  <!-- Target Calendar -->
+                  <Dropdown
+                    size="sm"
+                    fullWidth={true}
+                    triggerClass="bg-[var(--bg-elevated)]"
+                    ariaLabel={d.quickadd.targetCalendar}
+                    value={step2CalendarId}
+                    leadingDotColor={step2CalDot}
+                    options={calendarOptions}
+                    onChange={(v) => (step2CalendarId = v)}
+                  />
+
+                  <!-- Location + Save -->
+                  <div class="flex items-center gap-1.5">
+                    <div
+                      class="flex h-8 min-w-0 flex-1 items-center gap-1.5 rounded-lg border px-2"
+                      style="background-color: var(--bg-elevated); border-color: var(--border-subtle);"
+                    >
+                      <MapPin size={13} class="shrink-0" style="color: var(--text-muted);" />
+                      <input
+                        type="text"
+                        bind:value={step2Location}
+                        placeholder={d.quickadd.locationPlaceholder}
+                        class="min-w-0 flex-1 bg-transparent text-[12px] outline-none"
+                        style="color: var(--text-primary);"
+                      />
+                    </div>
+                    <button
+                      type="submit"
+                      disabled={creating || !quickTitle.trim()}
+                      class="gm3-pressable shrink-0 rounded-full px-3.5 py-1.5 text-[12px] font-semibold disabled:opacity-45"
+                      style="background-color: var(--accent); color: var(--on-accent);"
+                    >
+                      {creating ? d.common.loading : d.common.save}
+                    </button>
+                  </div>
+                {:else}
+                  <!-- Task Due Date (optional + clear) & Task List -->
+                  <div class="flex items-center gap-1.5">
+                    <div
+                      class="flex h-8 min-w-0 flex-1 items-center gap-1 rounded-lg border px-2"
+                      style="background-color: var(--bg-elevated); border-color: var(--border-subtle);"
+                    >
+                      <Calendar size={13} class="shrink-0" style="color: var(--text-muted);" />
+                      <input
+                        type="date"
+                        bind:value={step2TaskDueDate}
+                        aria-label={d.quickadd.taskDueOptional}
+                        class="tabular-nums min-w-0 flex-1 bg-transparent text-[11px] outline-none"
+                        style="color: var(--text-primary);"
+                      />
+                      {#if step2TaskDueDate}
+                        <button
+                          type="button"
+                          onclick={() => (step2TaskDueDate = '')}
+                          aria-label={d.quickadd.clearDate}
+                          title={d.quickadd.clearDate}
+                          class="gm3-hover-surface flex h-4 w-4 shrink-0 items-center justify-center rounded-full"
+                          style="color: var(--text-muted);"
+                        >
+                          <X size={11} />
+                        </button>
+                      {/if}
+                    </div>
+                    <div class="min-w-0 flex-1">
+                      <Dropdown
+                        size="sm"
+                        fullWidth={true}
+                        triggerClass="bg-[var(--bg-elevated)]"
+                        ariaLabel={d.quickadd.targetTaskList}
+                        placeholder={d.quickadd.targetTaskList}
+                        value={step2TaskListId}
+                        options={taskListOptions}
+                        onChange={(v) => (step2TaskListId = v)}
+                      />
+                    </div>
+                  </div>
+
+                  <!-- Task Notes + Save -->
+                  <div class="flex items-center gap-1.5">
+                    <div
+                      class="flex h-8 min-w-0 flex-1 items-center gap-1.5 rounded-lg border px-2"
+                      style="background-color: var(--bg-elevated); border-color: var(--border-subtle);"
+                    >
+                      <AlignLeft size={13} class="shrink-0" style="color: var(--text-muted);" />
+                      <input
+                        type="text"
+                        bind:value={step2TaskNotes}
+                        placeholder={d.quickadd.taskNotesPlaceholder}
+                        class="min-w-0 flex-1 bg-transparent text-[12px] outline-none"
+                        style="color: var(--text-primary);"
+                      />
+                    </div>
+                    <button
+                      type="submit"
+                      disabled={creating || !quickTitle.trim()}
+                      class="gm3-pressable shrink-0 rounded-full px-3.5 py-1.5 text-[12px] font-semibold disabled:opacity-45"
+                      style="background-color: var(--accent); color: var(--on-accent);"
+                    >
+                      {creating ? d.common.loading : d.common.save}
+                    </button>
+                  </div>
+                {/if}
+              </div>
+            {/key}
 
             {#if quickError}
               <p class="text-[11px] font-medium" style="color: var(--danger);">

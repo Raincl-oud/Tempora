@@ -31,9 +31,9 @@ use crate::models::{
     Provenance, RsvpStatus, SendUpdates, SyncConflictDto, SyncStatusDto, TaskListRecord,
     TaskRecord, TaskStatus, UpdateCalendarInput, UpdateEventInput, UpdateTaskInput,
 };
+use crate::recurrence::expander::canonical_start_key;
 use crate::recurrence::{
-    build_event_instance, expand_events, plan_event_delete, plan_event_rsvp, plan_event_update,
-    validate_reminders,
+    build_event_instance, expand_events, plan_event_rsvp, plan_event_update, validate_reminders,
 };
 use crate::state::{AppState, DesktopSignal, SyncSignal};
 
@@ -234,8 +234,8 @@ pub async fn create_event(
         summary: input.summary,
         description: input.description.unwrap_or_default(),
         location: input.location.unwrap_or_default(),
-        start_at: input.start_at,
-        end_at: input.end_at,
+        start_at: canonical_start_key(&input.start_at, input.is_all_day),
+        end_at: canonical_start_key(&input.end_at, input.is_all_day),
         start_tz: input.start_tz,
         end_tz: input.end_tz,
         is_all_day: input.is_all_day,
@@ -298,8 +298,9 @@ pub async fn create_event(
 pub async fn update_event(
     app: AppHandle,
     state: State<'_, AppState>,
-    input: UpdateEventInput,
+    mut input: UpdateEventInput,
 ) -> Result<EventInstance, AppError> {
+    input.event_id = state.db.resolve_event_id(&input.event_id);
     let target = state
         .db
         .get_event(&input.event_id)?
@@ -354,9 +355,10 @@ pub async fn update_event(
         let _ = state.sync_tx.send(SyncSignal::PushNow);
     }
 
+    let resulting_id = state.db.resolve_event_id(&plan.resulting_event_id);
     let updated = state
         .db
-        .get_event(&plan.resulting_event_id)?
+        .get_event(&resulting_id)?
         .ok_or_else(|| AppError::internal("Updated event missing after save"))?;
     let cal = state.db.get_calendar(&updated.calendar_id)?;
     let is_recurring = updated.rrule.is_some() || updated.recurring_event_id.is_some();
@@ -378,57 +380,18 @@ pub async fn delete_event(
     instance_start: Option<String>,
     send_updates: Option<SendUpdates>,
 ) -> Result<(), AppError> {
-    let target = state
-        .db
-        .get_event(&event_id)?
-        .ok_or_else(|| AppError::not_found("Event not found"))?;
-    if let Some(cal) = state.db.get_calendar(&target.calendar_id)? {
-        if matches!(
-            cal.access_role,
-            AccessRole::Reader | AccessRole::FreeBusyReader
-        ) {
-            return Err(AppError::forbidden(
-                "Cannot delete events on a read-only calendar",
-            ));
-        }
-    }
-    let maybe_master = match &target.recurring_event_id {
-        Some(mid) => state.db.get_event(mid)?,
-        None => None,
-    };
-    let master_id = target
-        .recurring_event_id
-        .as_deref()
-        .unwrap_or(&target.id);
-    let all_exceptions = state.db.list_exceptions_for_master(master_id)?;
-
-    let plan = plan_event_delete(
-        &target,
-        maybe_master.as_ref(),
-        &all_exceptions,
+    let plan = state.db.delete_event_atomically(
+        &event_id,
         scope,
         instance_start.as_deref(),
         send_updates,
-        &now_utc_iso(),
     )?;
-    state.db.apply_split_plan(&plan)?;
-
-    // If deleting an unsynced local_* Google event entirely (including single non-recurring passed any scope), clean up its pending ops.
-    let effective_all =
-        scope == EditScope::All || (target.rrule.is_none() && target.recurring_event_id.is_none());
-    if target.id.starts_with("local_") && effective_all {
-        state
-            .db
-            .delete_sync_txn_groups_for_entity(SyncQueueEntity::Event, &target.id)?;
-    }
 
     emit_data_changed(&app, &["events"], "delete_event");
     let _ = state.desktop_tx.send(DesktopSignal::RefreshTaskbarAndReminders);
+    emit_sync_status(&app, &state);
     if !plan.queue_ops.is_empty() {
-        emit_sync_status(&app, &state);
         let _ = state.sync_tx.send(SyncSignal::PushNow);
-    } else {
-        emit_sync_status(&app, &state);
     }
 
     Ok(())
@@ -443,6 +406,7 @@ pub async fn rsvp_event(
     response: RsvpStatus,
     scope: Option<EditScope>,
 ) -> Result<EventInstance, AppError> {
+    let event_id = state.db.resolve_event_id(&event_id);
     let target = state
         .db
         .get_event(&event_id)?
@@ -469,9 +433,10 @@ pub async fn rsvp_event(
         let _ = state.sync_tx.send(SyncSignal::PushNow);
     }
 
+    let resulting_id = state.db.resolve_event_id(&plan.resulting_event_id);
     let updated = state
         .db
-        .get_event(&plan.resulting_event_id)?
+        .get_event(&resulting_id)?
         .ok_or_else(|| AppError::internal("RSVP event missing"))?;
     let cal = state.db.get_calendar(&updated.calendar_id)?;
     let is_recurring = updated.rrule.is_some() || updated.recurring_event_id.is_some();
@@ -622,33 +587,8 @@ pub async fn toggle_task(
     task_id: String,
     completed: bool,
 ) -> Result<TaskRecord, AppError> {
-    let mut task = state
-        .db
-        .get_task(&task_id)?
-        .ok_or_else(|| AppError::not_found("Task not found"))?;
-    let now = now_utc_iso();
-    task.status = if completed {
-        TaskStatus::Completed
-    } else {
-        TaskStatus::NeedsAction
-    };
-    task.completed_at = if completed { Some(now.clone()) } else { None };
-    task.updated_at = now;
-    state.db.upsert_task(&task)?;
-
+    let task = state.db.toggle_task_atomically(&task_id, completed)?;
     if task.provenance == Provenance::Google {
-        state.db.enqueue_sync_ops(&[NewSyncQueueOp {
-            txn_group_id: Uuid::new_v4().to_string(),
-            step_index: 0,
-            entity_type: SyncQueueEntity::Task,
-            entity_id: task.id.clone(),
-            action: SyncQueueAction::Patch,
-            payload_json: json!({
-                "taskListId": task.task_list_id,
-                "task": task,
-            })
-            .to_string(),
-        }])?;
         emit_sync_status(&app, &state);
         let _ = state.sync_tx.send(SyncSignal::PushNow);
     }
@@ -664,51 +604,8 @@ pub async fn update_task(
     state: State<'_, AppState>,
     input: UpdateTaskInput,
 ) -> Result<TaskRecord, AppError> {
-    let mut task = state
-        .db
-        .get_task(&input.task_id)?
-        .ok_or_else(|| AppError::not_found("Task not found"))?;
-    let now = now_utc_iso();
-
-    if let Some(title) = input.title {
-        let trimmed = title.trim().to_string();
-        if trimmed.is_empty() {
-            return Err(AppError::validation("Task title cannot be empty"));
-        }
-        task.title = trimmed;
-    }
-    if let Some(notes) = input.notes {
-        task.notes = notes;
-    }
-    if input.clear_due_date == Some(true) {
-        task.due_date = None;
-    } else if let Some(due) = input.due_date {
-        task.due_date = Some(due);
-    }
-    if let Some(status) = input.status {
-        task.status = status;
-        task.completed_at = if status == TaskStatus::Completed {
-            Some(now.clone())
-        } else {
-            None
-        };
-    }
-    task.updated_at = now;
-    state.db.upsert_task(&task)?;
-
+    let task = state.db.update_task_atomically(&input)?;
     if task.provenance == Provenance::Google {
-        state.db.enqueue_sync_ops(&[NewSyncQueueOp {
-            txn_group_id: Uuid::new_v4().to_string(),
-            step_index: 0,
-            entity_type: SyncQueueEntity::Task,
-            entity_id: task.id.clone(),
-            action: SyncQueueAction::Patch,
-            payload_json: json!({
-                "taskListId": task.task_list_id,
-                "task": task,
-            })
-            .to_string(),
-        }])?;
         emit_sync_status(&app, &state);
         let _ = state.sync_tx.send(SyncSignal::PushNow);
     }
@@ -724,29 +621,9 @@ pub async fn delete_task(
     state: State<'_, AppState>,
     task_id: String,
 ) -> Result<(), AppError> {
-    let task = state
-        .db
-        .get_task(&task_id)?
-        .ok_or_else(|| AppError::not_found("Task not found"))?;
-    state.db.soft_delete_task(&task_id, &now_utc_iso())?;
-
+    let task = state.db.delete_task_atomically(&task_id)?;
     if task.provenance == Provenance::Google {
-        if task.id.starts_with("local_") {
-            state
-                .db
-                .delete_sync_ops_for_entity(SyncQueueEntity::Task, &task.id)?;
-        } else {
-            state.db.enqueue_sync_ops(&[NewSyncQueueOp {
-                txn_group_id: Uuid::new_v4().to_string(),
-                step_index: 0,
-                entity_type: SyncQueueEntity::Task,
-                entity_id: task.id.clone(),
-                action: SyncQueueAction::Delete,
-                payload_json: json!({
-                    "taskListId": task.task_list_id,
-                })
-                .to_string(),
-            }])?;
+        if !task.id.starts_with("local_") {
             let _ = state.sync_tx.send(SyncSignal::PushNow);
         }
         emit_sync_status(&app, &state);

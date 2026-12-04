@@ -20,7 +20,8 @@ use crate::google::calendar_api::{
 use crate::google::tasks_api::{TasksApiClient, GOOGLE_TASKS_API_BASE};
 use crate::models::{
     AppError, AppErrorCode, CalendarRecord, ConflictEntityType, ConflictStatus, DataChangedPayload,
-    EventRecord, Provenance, ReminderRule, SendUpdates, SyncStateKind, SyncStatusDto, TaskRecord,
+    EntityRemappedPayload, EventRecord, Provenance, ReminderRule, SendUpdates, SyncStateKind,
+    SyncStatusDto, TaskRecord,
 };
 use crate::recurrence::google_instance_id;
 use crate::state::{AppState, DesktopSignal, SyncSignal};
@@ -112,6 +113,17 @@ pub fn upsert_remote_calendars_preserving_prefs(
     Ok(changed)
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct FlushOutcome {
+    pub executed_any: bool,
+    pub remaps: Vec<EntityRemappedPayload>,
+}
+
+enum OpOutcome {
+    Completed(Vec<EntityRemappedPayload>),
+    Deferred,
+}
+
 impl SyncEngine {
     pub fn new(db: Db, http: reqwest::Client, endpoints: SyncEndpoints) -> Self {
         Self {
@@ -122,99 +134,241 @@ impl SyncEngine {
     }
 
     pub async fn flush_queue(&self, access_token: &str, now: DateTime<Utc>) -> Result<bool, AppError> {
-        let ops = self.db.list_pending_sync_ops()?;
-        if ops.is_empty() {
-            return Ok(false);
-        }
+        Ok(self.flush_queue_with_remaps(access_token, now).await?.executed_any)
+    }
 
-        let mut groups: BTreeMap<String, Vec<SyncQueueOp>> = BTreeMap::new();
-        let mut group_order: Vec<String> = Vec::new();
-        for op in ops {
-            if !groups.contains_key(&op.txn_group_id) {
-                group_order.push(op.txn_group_id.clone());
+    pub async fn flush_queue_with_remaps(
+        &self,
+        access_token: &str,
+        now: DateTime<Utc>,
+    ) -> Result<FlushOutcome, AppError> {
+        let mut outcome = FlushOutcome::default();
+
+        for _pass in 0..32 {
+            let ops = self.db.list_pending_sync_ops()?;
+            if ops.is_empty() {
+                break;
             }
-            groups.entry(op.txn_group_id.clone()).or_default().push(op);
-        }
 
-        let mut executed_any = false;
-
-        for grp_id in group_order {
-            let group_ops = match groups.get(&grp_id) {
-                Some(g) => g,
-                None => continue,
-            };
-            if group_ops.iter().any(|op| op.status == SyncQueueStatus::Blocked) {
-                continue;
+            let mut groups: BTreeMap<String, Vec<SyncQueueOp>> = BTreeMap::new();
+            let mut group_order: Vec<String> = Vec::new();
+            for op in ops {
+                if !groups.contains_key(&op.txn_group_id) {
+                    group_order.push(op.txn_group_id.clone());
+                }
+                groups.entry(op.txn_group_id.clone()).or_default().push(op);
             }
-            if let Some(head) = group_ops.first() {
-                if let Some(retry_after) = &head.retry_after {
-                    if let Ok(dt) = DateTime::parse_from_rfc3339(retry_after) {
-                        if dt.with_timezone(&Utc) > now {
-                            continue;
+
+            let mut progressed_this_pass = false;
+
+            for grp_id in group_order {
+                let Some(group_ops) = groups.get(&grp_id) else {
+                    continue;
+                };
+                if group_ops.iter().any(|op| op.status == SyncQueueStatus::Blocked) {
+                    continue;
+                }
+                if let Some(head) = group_ops.first() {
+                    if let Some(retry_after) = &head.retry_after {
+                        if let Ok(dt) = DateTime::parse_from_rfc3339(retry_after) {
+                            if dt.with_timezone(&Utc) > now {
+                                continue;
+                            }
+                        }
+                    }
+                }
+
+                // Re-read each step before executing so prior remap_event_id / remap_task_id updates are visible.
+                for initial_op in group_ops {
+                    let fresh_ops = self.db.list_pending_sync_ops()?;
+                    let Some(op) = fresh_ops.into_iter().find(|o| o.id == initial_op.id) else {
+                        continue;
+                    };
+                    self.db.mark_sync_op_in_flight(&op.id)?;
+
+                    match self.execute_single_op(access_token, &op, now).await {
+                        Ok(OpOutcome::Completed(mut remaps)) => {
+                            self.db.delete_sync_op(&op.id)?;
+                            outcome.executed_any = true;
+                            outcome.remaps.append(&mut remaps);
+                            progressed_this_pass = true;
+                        }
+                        Ok(OpOutcome::Deferred) => {
+                            self.db.mark_sync_op_pending(&op.id)?;
+                            break;
+                        }
+                        Err(ApiError::Conflict { status, body }) => {
+                            self.handle_push_conflict(access_token, &op, status, &body, now)
+                                .await?;
+                            self.db.delete_sync_op(&op.id)?;
+                            outcome.executed_any = true;
+                            progressed_this_pass = true;
+                        }
+                        Err(ApiError::Unauthorized(msg)) => {
+                            let retry_at = (now + ChronoDuration::seconds(BACKOFF_SECS[0]))
+                                .format("%Y-%m-%dT%H:%M:%SZ")
+                                .to_string();
+                            self.db
+                                .mark_sync_op_retry(&op.id, op.retry_count + 1, &retry_at, &msg, false)?;
+                            return Err(AppError::auth(msg));
+                        }
+                        Err(err @ (ApiError::Retryable { .. } | ApiError::Network(_))) => {
+                            let next_count = op.retry_count + 1;
+                            let delay_secs = BACKOFF_SECS[(op.retry_count as usize).min(BACKOFF_SECS.len() - 1)];
+                            let retry_at = (now + ChronoDuration::seconds(delay_secs))
+                                .format("%Y-%m-%dT%H:%M:%SZ")
+                                .to_string();
+                            let blocked = next_count >= 5;
+                            self.db.mark_sync_op_retry(
+                                &op.id,
+                                next_count,
+                                &retry_at,
+                                &err.to_string(),
+                                blocked,
+                            )?;
+                            break;
+                        }
+                        Err(err) => {
+                            let retry_at = now.format("%Y-%m-%dT%H:%M:%SZ").to_string();
+                            self.db.mark_sync_op_retry(
+                                &op.id,
+                                op.retry_count + 1,
+                                &retry_at,
+                                &err.to_string(),
+                                true,
+                            )?;
+                            break;
                         }
                     }
                 }
             }
 
-            // Re-read each step before executing so prior remap_event_id / remap_task_id updates in this group are visible!
-            for initial_op in group_ops {
-                let fresh_ops = self.db.list_pending_sync_ops()?;
-                let Some(op) = fresh_ops.into_iter().find(|o| o.id == initial_op.id) else {
-                    continue;
-                };
-                self.db.mark_sync_op_in_flight(&op.id)?;
-
-                match self.execute_single_op(access_token, &op, now).await {
-                    Ok(()) => {
-                        self.db.delete_sync_op(&op.id)?;
-                        executed_any = true;
-                    }
-                    Err(ApiError::Conflict { status, body }) => {
-                        self.handle_push_conflict(access_token, &op, status, &body, now)
-                            .await?;
-                        self.db.delete_sync_op(&op.id)?;
-                        executed_any = true;
-                    }
-                    Err(ApiError::Unauthorized(msg)) => {
-                        let retry_at = (now + ChronoDuration::seconds(BACKOFF_SECS[0]))
-                            .format("%Y-%m-%dT%H:%M:%SZ")
-                            .to_string();
-                        self.db
-                            .mark_sync_op_retry(&op.id, op.retry_count + 1, &retry_at, &msg, false)?;
-                        return Err(AppError::auth(msg));
-                    }
-                    Err(err @ (ApiError::Retryable { .. } | ApiError::Network(_))) => {
-                        let next_count = op.retry_count + 1;
-                        let delay_secs = BACKOFF_SECS[(op.retry_count as usize).min(BACKOFF_SECS.len() - 1)];
-                        let retry_at = (now + ChronoDuration::seconds(delay_secs))
-                            .format("%Y-%m-%dT%H:%M:%SZ")
-                            .to_string();
-                        let blocked = next_count >= 5;
-                        self.db.mark_sync_op_retry(
-                            &op.id,
-                            next_count,
-                            &retry_at,
-                            &err.to_string(),
-                            blocked,
-                        )?;
-                        break;
-                    }
-                    Err(err) => {
-                        let retry_at = now.format("%Y-%m-%dT%H:%M:%SZ").to_string();
-                        self.db.mark_sync_op_retry(
-                            &op.id,
-                            op.retry_count + 1,
-                            &retry_at,
-                            &err.to_string(),
-                            true,
-                        )?;
-                        break;
-                    }
-                }
+            if !progressed_this_pass {
+                break;
             }
         }
 
-        Ok(executed_any)
+        Ok(outcome)
+    }
+
+    fn resolve_event_tz(&self, cal_id: &str, local_ev: Option<&EventRecord>) -> String {
+        if let Some(ev) = local_ev {
+            if !ev.start_tz.trim().is_empty() {
+                return ev.start_tz.clone();
+            }
+        }
+        if let Ok(Some(cal)) = self.db.get_calendar(cal_id) {
+            if !cal.time_zone.trim().is_empty() {
+                return cal.time_zone;
+            }
+        }
+        "UTC".to_string()
+    }
+
+    async fn finish_remote_event_create(
+        &self,
+        access_token: &str,
+        cal_id: &str,
+        op: &SyncQueueOp,
+        old_id: &str,
+        send_updates: Option<SendUpdates>,
+        mut remote_ev: EventRecord,
+        remaps: &mut Vec<EntityRemappedPayload>,
+    ) -> Result<(), ApiError> {
+        if old_id != remote_ev.id {
+            self.db
+                .remap_event_id(old_id, &remote_ev.id)
+                .map_err(|e| ApiError::Parse(e.message))?;
+            remaps.push(EntityRemappedPayload {
+                entity_type: "event".to_string(),
+                old_id: old_id.to_string(),
+                new_id: remote_ev.id.clone(),
+                calendar_id: Some(cal_id.to_string()),
+            });
+        }
+        let current_local = self
+            .db
+            .get_event_including_deleted(&remote_ev.id)
+            .map_err(|e| ApiError::Parse(e.message))?;
+        if current_local.as_ref().is_some_and(|e| e.deleted_at.is_some()) {
+            self.cal_api
+                .delete_event(access_token, cal_id, &remote_ev.id, send_updates)
+                .await?;
+            return Ok(());
+        }
+        if self
+            .db
+            .has_other_pending_queue_for_entity(SyncQueueEntity::Event, &remote_ev.id, &op.id)
+            .map_err(|e| ApiError::Parse(e.message))?
+        {
+            self.db
+                .merge_remote_event_metadata(&remote_ev)
+                .map_err(|e| ApiError::Parse(e.message))?;
+            self.db
+                .refresh_pending_patch_etags_for_entity(
+                    &remote_ev.id,
+                    None,
+                    remote_ev.etag.as_deref(),
+                    Some(cal_id),
+                )
+                .map_err(|e| ApiError::Parse(e.message))?;
+        } else {
+            remote_ev.pending_meet = false;
+            remote_ev.pending_send_updates = None;
+            self.db
+                .upsert_event(&remote_ev)
+                .map_err(|e| ApiError::Parse(e.message))?;
+        }
+        Ok(())
+    }
+
+    fn persist_patched_remote_event(
+        &self,
+        op_id: &str,
+        expected_etag: Option<&str>,
+        mut remote_ev: EventRecord,
+    ) -> Result<(), ApiError> {
+        if self
+            .db
+            .has_other_pending_queue_for_entity(SyncQueueEntity::Event, &remote_ev.id, op_id)
+            .map_err(|e| ApiError::Parse(e.message))?
+        {
+            self.db
+                .merge_remote_event_metadata(&remote_ev)
+                .map_err(|e| ApiError::Parse(e.message))?;
+            self.db
+                .refresh_pending_patch_etags_for_entity(
+                    &remote_ev.id,
+                    expected_etag,
+                    remote_ev.etag.as_deref(),
+                    None,
+                )
+                .map_err(|e| ApiError::Parse(e.message))?;
+        } else {
+            remote_ev.pending_meet = false;
+            remote_ev.pending_send_updates = None;
+            self.db
+                .upsert_event(&remote_ev)
+                .map_err(|e| ApiError::Parse(e.message))?;
+        }
+        Ok(())
+    }
+
+    fn persist_synced_task(&self, op_id: &str, remote: &TaskRecord) -> Result<(), ApiError> {
+        if self
+            .db
+            .has_other_pending_queue_for_entity(SyncQueueEntity::Task, &remote.id, op_id)
+            .map_err(|e| ApiError::Parse(e.message))?
+        {
+            self.db
+                .merge_remote_task_metadata(remote)
+                .map_err(|e| ApiError::Parse(e.message))?;
+        } else {
+            self.db
+                .upsert_task(remote)
+                .map_err(|e| ApiError::Parse(e.message))?;
+        }
+        Ok(())
     }
 
     async fn patch_instance_with_fallback(
@@ -294,9 +448,10 @@ impl SyncEngine {
         access_token: &str,
         op: &SyncQueueOp,
         _now: DateTime<Utc>,
-    ) -> Result<(), ApiError> {
+    ) -> Result<OpOutcome, ApiError> {
         let payload: Value =
             serde_json::from_str(&op.payload_json).map_err(|e| ApiError::Parse(e.to_string()))?;
+        let mut remaps = Vec::new();
 
         match op.entity_type {
             SyncQueueEntity::Calendar => {
@@ -327,7 +482,7 @@ impl SyncEngine {
 
                 match op.action {
                     SyncQueueAction::Create => {
-                        let mut ev: EventRecord = payload
+                        let ev: EventRecord = payload
                             .get("event")
                             .and_then(|v| serde_json::from_value(v.clone()).ok())
                             .or_else(|| self.db.get_event(&op.entity_id).ok().flatten())
@@ -338,20 +493,69 @@ impl SyncEngine {
                             .create_event(access_token, cal_id, &ev, create_meet, send_updates)
                             .await?;
 
-                        if op.entity_id != remote_ev.id {
-                            self.db
-                                .remap_event_id(&op.entity_id, &remote_ev.id)
-                                .map_err(|e| ApiError::Parse(e.message))?;
-                        }
-                        ev = remote_ev;
-                        ev.pending_meet = false;
-                        ev.pending_send_updates = None;
-                        self.db
-                            .upsert_event(&ev)
-                            .map_err(|e| ApiError::Parse(e.message))?;
+                        self.finish_remote_event_create(
+                            access_token,
+                            cal_id,
+                            op,
+                            &op.entity_id,
+                            send_updates,
+                            remote_ev,
+                            &mut remaps,
+                        )
+                        .await?;
                     }
                     SyncQueueAction::Patch | SyncQueueAction::Update => {
-                        let local_ev = self.db.get_event(&op.entity_id).ok().flatten();
+                        let effective_id = self.db.resolve_event_id(&op.entity_id);
+                        let local_ev = self.db.get_event(&effective_id).ok().flatten();
+                        let master_and_orig = payload
+                            .get("masterId")
+                            .and_then(|v| v.as_str())
+                            .zip(payload.get("originalStartTime").and_then(|v| v.as_str()));
+
+                        if effective_id.starts_with("local_") && master_and_orig.is_none() {
+                            if self
+                                .db
+                                .has_pending_create_for_entity(
+                                    SyncQueueEntity::Event,
+                                    &effective_id,
+                                )
+                                .map_err(|e| ApiError::Parse(e.message))?
+                            {
+                                return Ok(OpOutcome::Deferred);
+                            }
+                            let ev_for_create: EventRecord = local_ev
+                                .clone()
+                                .or_else(|| {
+                                    payload
+                                        .get("event")
+                                        .and_then(|v| serde_json::from_value(v.clone()).ok())
+                                })
+                                .ok_or_else(|| {
+                                    ApiError::Parse("Missing event for deferred create".to_string())
+                                })?;
+                            let remote_ev = self
+                                .cal_api
+                                .create_event(
+                                    access_token,
+                                    cal_id,
+                                    &ev_for_create,
+                                    create_meet,
+                                    send_updates,
+                                )
+                                .await?;
+                            self.finish_remote_event_create(
+                                access_token,
+                                cal_id,
+                                op,
+                                &effective_id,
+                                send_updates,
+                                remote_ev,
+                                &mut remaps,
+                            )
+                            .await?;
+                            return Ok(OpOutcome::Completed(remaps));
+                        }
+
                         let patch_body = if let Some(ev_val) = payload.get("event") {
                             let ev: EventRecord = serde_json::from_value(ev_val.clone())
                                 .map_err(|e| ApiError::Parse(e.to_string()))?;
@@ -378,35 +582,54 @@ impl SyncEngine {
                             obj
                         };
 
-                        let tz = local_ev
-                            .as_ref()
-                            .map(|e| e.start_tz.as_str())
-                            .unwrap_or("UTC");
-                        let master_and_orig = payload
-                            .get("masterId")
-                            .and_then(|v| v.as_str())
-                            .zip(payload.get("originalStartTime").and_then(|v| v.as_str()));
+                        let tz = self.resolve_event_tz(cal_id, local_ev.as_ref());
+                        let source_cal_id = payload.get("sourceCalendarId").and_then(|v| v.as_str());
+                        let moved = if let Some(src) = source_cal_id {
+                            if src != cal_id {
+                                self.cal_api
+                                    .move_event(
+                                        access_token,
+                                        src,
+                                        &effective_id,
+                                        cal_id,
+                                        &tz,
+                                        send_updates,
+                                    )
+                                    .await?;
+                                true
+                            } else {
+                                false
+                            }
+                        } else {
+                            false
+                        };
+                        let effective_etag = if moved { None } else { expected_etag };
 
-                        let mut remote_ev = self
+                        let remote_ev = self
                             .patch_instance_with_fallback(
                                 access_token,
                                 cal_id,
-                                &op.entity_id,
-                                &op.entity_id,
-                                tz,
+                                &effective_id,
+                                &effective_id,
+                                &tz,
                                 &patch_body,
-                                expected_etag,
+                                effective_etag,
                                 create_meet,
                                 send_updates,
                                 master_and_orig,
                             )
                             .await?;
 
-                        remote_ev.pending_meet = false;
-                        remote_ev.pending_send_updates = None;
-                        self.db
-                            .upsert_event(&remote_ev)
-                            .map_err(|e| ApiError::Parse(e.message))?;
+                        if effective_id != remote_ev.id {
+                            remaps.push(EntityRemappedPayload {
+                                entity_type: "event".to_string(),
+                                old_id: effective_id.clone(),
+                                new_id: remote_ev.id.clone(),
+                                calendar_id: Some(cal_id.to_string()),
+                            });
+                        }
+
+                        self.persist_patched_remote_event(&op.id, effective_etag, remote_ev)?;
                     }
                     SyncQueueAction::ReparentException => {
                         let master_id = payload
@@ -428,7 +651,7 @@ impl SyncEngine {
                         // Patch the virtual instance on the NEW master (not POST with recurringEventId or old master's exception ID).
                         let target_instance_id = google_instance_id(master_id, orig_start, ev.is_all_day);
                         let body = event_to_google_patch_json(&ev, create_meet);
-                        let mut remote_ev = self
+                        let remote_ev = self
                             .patch_instance_with_fallback(
                                 access_token,
                                 cal_id,
@@ -443,11 +666,16 @@ impl SyncEngine {
                             )
                             .await?;
 
-                        remote_ev.pending_meet = false;
-                        remote_ev.pending_send_updates = None;
-                        self.db
-                            .upsert_event(&remote_ev)
-                            .map_err(|e| ApiError::Parse(e.message))?;
+                        if op.entity_id != remote_ev.id {
+                            remaps.push(EntityRemappedPayload {
+                                entity_type: "event".to_string(),
+                                old_id: op.entity_id.clone(),
+                                new_id: remote_ev.id.clone(),
+                                calendar_id: Some(cal_id.to_string()),
+                            });
+                        }
+
+                        self.persist_patched_remote_event(&op.id, None, remote_ev)?;
                     }
                     SyncQueueAction::Rsvp => {
                         let attendees = payload.get("attendees").cloned().unwrap_or_else(|| json!([]));
@@ -456,13 +684,15 @@ impl SyncEngine {
                             .get("masterId")
                             .and_then(|v| v.as_str())
                             .zip(payload.get("originalStartTime").and_then(|v| v.as_str()));
+                        let local_ev = self.db.get_event(&op.entity_id).ok().flatten();
+                        let tz = self.resolve_event_tz(cal_id, local_ev.as_ref());
                         let remote_ev = self
                             .patch_instance_with_fallback(
                                 access_token,
                                 cal_id,
                                 &op.entity_id,
                                 &op.entity_id,
-                                "UTC",
+                                &tz,
                                 &patch_body,
                                 None,
                                 false,
@@ -470,13 +700,20 @@ impl SyncEngine {
                                 master_and_orig,
                             )
                             .await?;
-                        self.db
-                            .upsert_event(&remote_ev)
-                            .map_err(|e| ApiError::Parse(e.message))?;
+                        if op.entity_id != remote_ev.id {
+                            remaps.push(EntityRemappedPayload {
+                                entity_type: "event".to_string(),
+                                old_id: op.entity_id.clone(),
+                                new_id: remote_ev.id.clone(),
+                                calendar_id: Some(cal_id.to_string()),
+                            });
+                        }
+                        self.persist_patched_remote_event(&op.id, None, remote_ev)?;
                     }
                     SyncQueueAction::Delete => {
+                        let effective_id = self.db.resolve_event_id(&op.entity_id);
                         self.cal_api
-                            .delete_event(access_token, cal_id, &op.entity_id, send_updates)
+                            .delete_event(access_token, cal_id, &effective_id, send_updates)
                             .await?;
                     }
                 }
@@ -499,35 +736,92 @@ impl SyncEngine {
                             self.db
                                 .remap_task_id(&op.entity_id, &remote.id)
                                 .map_err(|e| ApiError::Parse(e.message))?;
+                            remaps.push(EntityRemappedPayload {
+                                entity_type: "task".to_string(),
+                                old_id: op.entity_id.clone(),
+                                new_id: remote.id.clone(),
+                                calendar_id: Some(tl_id.to_string()),
+                            });
                         }
-                        self.db
-                            .upsert_task(&remote)
+                        let current_local = self
+                            .db
+                            .get_task_including_deleted(&remote.id)
                             .map_err(|e| ApiError::Parse(e.message))?;
+                        if current_local.as_ref().is_some_and(|t| t.deleted_at.is_some()) {
+                            self.tasks_api
+                                .delete_task(access_token, tl_id, &remote.id)
+                                .await?;
+                        } else {
+                            self.persist_synced_task(&op.id, &remote)?;
+                        }
                     }
                     SyncQueueAction::Update | SyncQueueAction::Patch => {
-                        let task: TaskRecord = payload
+                        let effective_id = self.db.resolve_task_id(&op.entity_id);
+                        if effective_id.starts_with("local_") {
+                            if self
+                                .db
+                                .has_pending_create_for_entity(
+                                    SyncQueueEntity::Task,
+                                    &effective_id,
+                                )
+                                .map_err(|e| ApiError::Parse(e.message))?
+                            {
+                                return Ok(OpOutcome::Deferred);
+                            }
+                            let task_for_create: TaskRecord = self
+                                .db
+                                .get_task(&effective_id)
+                                .ok()
+                                .flatten()
+                                .or_else(|| {
+                                    payload
+                                        .get("task")
+                                        .and_then(|v| serde_json::from_value(v.clone()).ok())
+                                })
+                                .ok_or_else(|| {
+                                    ApiError::Parse("Missing task for deferred create".to_string())
+                                })?;
+                            let remote = self
+                                .tasks_api
+                                .create_task(access_token, tl_id, &task_for_create)
+                                .await?;
+                            if effective_id != remote.id {
+                                self.db
+                                    .remap_task_id(&effective_id, &remote.id)
+                                    .map_err(|e| ApiError::Parse(e.message))?;
+                                remaps.push(EntityRemappedPayload {
+                                    entity_type: "task".to_string(),
+                                    old_id: effective_id.clone(),
+                                    new_id: remote.id.clone(),
+                                    calendar_id: Some(tl_id.to_string()),
+                                });
+                            }
+                            self.persist_synced_task(&op.id, &remote)?;
+                            return Ok(OpOutcome::Completed(remaps));
+                        }
+                        let mut task: TaskRecord = payload
                             .get("task")
                             .and_then(|v| serde_json::from_value(v.clone()).ok())
-                            .or_else(|| self.db.get_task(&op.entity_id).ok().flatten())
+                            .or_else(|| self.db.get_task(&effective_id).ok().flatten())
                             .ok_or_else(|| ApiError::Parse("Missing task for update".to_string()))?;
+                        task.id = effective_id.clone();
                         let remote = self
                             .tasks_api
-                            .patch_task(access_token, tl_id, &op.entity_id, &task)
+                            .patch_task(access_token, tl_id, &effective_id, &task)
                             .await?;
-                        self.db
-                            .upsert_task(&remote)
-                            .map_err(|e| ApiError::Parse(e.message))?;
+                        self.persist_synced_task(&op.id, &remote)?;
                     }
                     SyncQueueAction::Delete => {
+                        let effective_id = self.db.resolve_task_id(&op.entity_id);
                         self.tasks_api
-                            .delete_task(access_token, tl_id, &op.entity_id)
+                            .delete_task(access_token, tl_id, &effective_id)
                             .await?;
                     }
                     SyncQueueAction::Rsvp | SyncQueueAction::ReparentException => {}
                 }
             }
         }
-        Ok(())
+        Ok(OpOutcome::Completed(remaps))
     }
 
     async fn handle_push_conflict(
@@ -556,9 +850,10 @@ impl SyncEngine {
                     .and_then(|v| serde_json::from_value::<EventRecord>(v.clone()).ok())
             });
 
+        let tz = self.resolve_event_tz(cal_id, local_ev.as_ref());
         if let Ok(remote_ev) = self
             .cal_api
-            .get_event(access_token, cal_id, &op.entity_id, "UTC")
+            .get_event(access_token, cal_id, &op.entity_id, &tz)
             .await
         {
             let local_json = local_ev
@@ -829,13 +1124,13 @@ async fn run_cycle_once(
     token: &str,
     pull_cal_id: Option<Option<&str>>,
     now: DateTime<Utc>,
-) -> Result<(bool, bool), AppError> {
-    let flushed = engine.flush_queue(token, now).await?;
+) -> Result<(FlushOutcome, bool), AppError> {
+    let flush_outcome = engine.flush_queue_with_remaps(token, now).await?;
     let pulled = match pull_cal_id {
         Some(cal_id) => engine.pull_all(token, cal_id, now).await?,
         None => false,
     };
-    Ok((flushed, pulled))
+    Ok((flush_outcome, pulled))
 }
 
 pub fn spawn_sync_worker(app: AppHandle, mut rx: UnboundedReceiver<SyncSignal>) {
@@ -961,13 +1256,15 @@ pub fn spawn_sync_worker(app: AppHandle, mut rx: UnboundedReceiver<SyncSignal>) 
             }
 
             let mut changed = false;
+            let mut remaps = Vec::new();
             let mut sync_err: Option<AppError> = None;
             match cycle_res {
-                Ok((flushed, pulled)) => {
+                Ok((flush_outcome, pulled)) => {
                     if pull_opt.is_some() {
                         last_pull_at = Some(Utc::now());
                     }
-                    changed = flushed || pulled;
+                    changed = flush_outcome.executed_any || pulled;
+                    remaps = flush_outcome.remaps;
                 }
                 Err(e) => sync_err = Some(e),
             }
@@ -990,6 +1287,10 @@ pub fn spawn_sync_worker(app: AppHandle, mut rx: UnboundedReceiver<SyncSignal>) 
 
             let final_sync = refresh_sync_status_counts(&state.db, &state.sync_status);
             let _ = app.emit("gcal://sync-status", &final_sync);
+
+            for remap in &remaps {
+                let _ = app.emit("gcal://entity-remapped", remap);
+            }
 
             if changed {
                 let _ = app.emit(

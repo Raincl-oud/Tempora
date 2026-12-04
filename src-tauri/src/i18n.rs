@@ -17,6 +17,7 @@ pub struct NativeStrings {
     pub toast_in_minutes_fmt: &'static str,
     pub toast_in_progress: &'static str,
     pub toast_missed: &'static str,
+    pub toast_all_day: &'static str,
     pub toast_tasks_title: &'static str,
     pub toast_tasks_body_fmt: &'static str,
 }
@@ -38,6 +39,7 @@ pub const ID_STRINGS: NativeStrings = NativeStrings {
     toast_in_minutes_fmt: "{n} menit lagi",
     toast_in_progress: "Sedang berlangsung",
     toast_missed: "Terlewat",
+    toast_all_day: "Sepanjang hari",
     toast_tasks_title: "Tugas Hari Ini",
     toast_tasks_body_fmt: "{n} tugas belum selesai hari ini",
 };
@@ -59,6 +61,7 @@ pub const EN_STRINGS: NativeStrings = NativeStrings {
     toast_in_minutes_fmt: "In {n} minutes",
     toast_in_progress: "In progress",
     toast_missed: "Missed",
+    toast_all_day: "All day",
     toast_tasks_title: "Tasks Due Today",
     toast_tasks_body_fmt: "{n} incomplete tasks for today",
 };

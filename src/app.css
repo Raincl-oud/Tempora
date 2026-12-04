@@ -691,3 +691,78 @@ select {
   opacity: 0.94;
   cursor: grabbing;
 }
+
+/* 3-Mode Segmented Control (Clip-Path Pill Wipe + Panel Crossfade) */
+.gm3-seg-tab:focus-visible {
+  position: relative;
+  z-index: 2;
+}
+
+.gm3-seg-active-layer {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  background-color: var(--accent-container);
+  color: var(--on-accent-container);
+  border-radius: 9999px;
+  pointer-events: none;
+  user-select: none;
+  z-index: 1;
+  clip-path: inset(0 66.6667% 0 0 round 9999px);
+  transition: clip-path 220ms var(--ease-in-out);
+  will-change: clip-path;
+}
+
+.gm3-seg-active-layer[data-seg-index="1"] {
+  clip-path: inset(0 33.3333% 0 33.3333% round 9999px);
+}
+
+.gm3-seg-active-layer[data-seg-index="2"] {
+  clip-path: inset(0 0 0 66.6667% round 9999px);
+}
+
+.gm3-seg-panel {
+  opacity: 1;
+  transform: none;
+  transition:
+    opacity var(--dur-popover) var(--ease-out),
+    transform var(--dur-popover) var(--ease-out);
+  @starting-style {
+    opacity: 0;
+    transform: translate3d(0, 4px, 0);
+  }
+}
+
+:root[data-motion="minimal"] .gm3-seg-active-layer {
+  transition: clip-path 110ms var(--ease-out);
+}
+
+:root[data-motion="minimal"] .gm3-seg-panel {
+  transform: none;
+  transition: opacity var(--dur-popover) var(--ease-out);
+  @starting-style {
+    opacity: 0;
+    transform: none;
+  }
+}
+
+:root[data-motion="off"] .gm3-seg-active-layer,
+:root[data-motion="off"] .gm3-seg-panel {
+  transition: none !important;
+  transform: none !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root:not([data-motion-explicit="true"]):not([data-motion="off"]) .gm3-seg-active-layer {
+    transition: none;
+  }
+  :root:not([data-motion-explicit="true"]):not([data-motion="off"]) .gm3-seg-panel {
+    transform: none !important;
+    transition: opacity var(--dur-popover) var(--ease-out);
+    @starting-style {
+      opacity: 0;
+      transform: none;
+    }
+  }
+}

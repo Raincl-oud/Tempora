@@ -942,3 +942,12 @@ pub enum ToastDeepLinkAction {
     Snooze { event_id: String, instance_start: String, minutes: Option<u32> },
     OpenTasks,
 }
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EntityRemappedPayload {
+    pub entity_type: String,
+    pub old_id: String,
+    pub new_id: String,
+    pub calendar_id: Option<String>,
+}

@@ -10,6 +10,7 @@ import type {
   DataChangedPayload,
   DiscardResultDto,
   EditScope,
+  EntityRemappedPayload,
   EventInstance,
   FtsSearchResult,
   MigrationPromptDto,
@@ -159,4 +160,9 @@ export const events = {
     cb: (payload: PopoverShownPayload) => void,
   ): Promise<UnlistenFn> =>
     listen<PopoverShownPayload>('gcal://popover-shown', (e) => cb(e.payload)),
+
+  onEntityRemapped: (
+    cb: (payload: EntityRemappedPayload) => void,
+  ): Promise<UnlistenFn> =>
+    listen<EntityRemappedPayload>('gcal://entity-remapped', (e) => cb(e.payload)),
 };

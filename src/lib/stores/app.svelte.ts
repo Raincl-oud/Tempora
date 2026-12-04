@@ -105,6 +105,16 @@ export interface UndoToastItem {
   closing: boolean;
 }
 
+function resolveRemappedId(map: Map<string, string>, id: string): string {
+  let cur = id;
+  for (let i = 0; i < 8; i++) {
+    const next = map.get(cur);
+    if (!next || next === cur) break;
+    cur = next;
+  }
+  return cur;
+}
+
 export function isTauriRuntime(): boolean {
   return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 }
@@ -249,7 +259,18 @@ class CalendarAppStore {
   private toastCloseTimer: ReturnType<typeof setTimeout> | null = null;
   private toastSeq = 0;
   private eventsQuerySeq = 0;
+  private eventIdRemaps = new Map<string, string>();
+  private taskIdRemaps = new Map<string, string>();
+  remapRevision = $state(0);
   private unlisteners: (() => void)[] = [];
+
+  resolveEventId(id: string): string {
+    return resolveRemappedId(this.eventIdRemaps, id);
+  }
+
+  resolveTaskId(id: string): string {
+    return resolveRemappedId(this.taskIdRemaps, id);
+  }
   private tickTimer: ReturnType<typeof setInterval> | null = null;
   private mediaQuery: MediaQueryList | null = null;
   private reducedMotionQuery: MediaQueryList | null = null;
@@ -334,10 +355,18 @@ class CalendarAppStore {
     const un1 = await tauriEvents.onDataChanged(async (payload) => {
       const scopes = payload.scopes;
       const all = scopes.includes('all');
-      if (all || scopes.includes('calendars')) {
+      if (
+        all ||
+        scopes.includes('calendars') ||
+        (scopes.includes('tasks') && this.taskLists.length === 0)
+      ) {
         const boot = await ipc.getBootstrapState();
         this.calendars = boot.calendars;
         this.taskLists = boot.taskLists;
+        if (!this.activeTaskListId || !boot.taskLists.some((l) => l.id === this.activeTaskListId)) {
+          const def = boot.taskLists.find((l) => l.isDefault) ?? boot.taskLists[0];
+          this.activeTaskListId = def?.id ?? '';
+        }
         this.isDemoMode = boot.isDemoMode;
       }
       if (all || scopes.includes('events')) {
@@ -382,7 +411,51 @@ class CalendarAppStore {
       }
     });
 
-    this.unlisteners.push(un1, un2, un3, un4, un5, un6);
+    const un7 = await tauriEvents.onEntityRemapped(({ entityType, oldId, newId }) => {
+      if (!oldId || !newId || oldId === newId) return;
+      if (entityType === 'event') {
+        this.eventIdRemaps.set(oldId, newId);
+        const patchEventList = (list: EventInstance[]): EventInstance[] =>
+          list.map((ev) => {
+            const nextEventId = ev.eventId === oldId ? newId : this.resolveEventId(ev.eventId);
+            const nextMasterId =
+              ev.masterEventId === oldId
+                ? newId
+                : ev.masterEventId
+                  ? this.resolveEventId(ev.masterEventId)
+                  : null;
+            if (nextEventId === ev.eventId && nextMasterId === ev.masterEventId) {
+              return ev;
+            }
+            const nextKey = ev.instanceKey.startsWith(`${ev.eventId}::`)
+              ? `${nextEventId}${ev.instanceKey.slice(ev.eventId.length)}`
+              : `${nextEventId}::${ev.startAt}`;
+            return {
+              ...ev,
+              eventId: nextEventId,
+              masterEventId: nextMasterId,
+              instanceKey: nextKey,
+            };
+          });
+        this.events = patchEventList(this.events);
+        this.upNextEvents = patchEventList(this.upNextEvents);
+        if (this.pendingFocus) {
+          const resolvedFocus = this.resolveEventId(this.pendingFocus.eventId);
+          if (resolvedFocus !== this.pendingFocus.eventId) {
+            this.pendingFocus = { ...this.pendingFocus, eventId: resolvedFocus };
+          }
+        }
+      } else if (entityType === 'task') {
+        this.taskIdRemaps.set(oldId, newId);
+        this.tasks = this.tasks.map((t) => {
+          const resolved = this.resolveTaskId(t.id);
+          return resolved !== t.id ? { ...t, id: resolved } : t;
+        });
+      }
+      this.remapRevision += 1;
+    });
+
+    this.unlisteners.push(un1, un2, un3, un4, un5, un6, un7);
   }
 
   private hydrateFromBootstrap(
@@ -634,7 +707,10 @@ class CalendarAppStore {
   async updateEvent(input: UpdateEventInput): Promise<EventInstance | null> {
     if (!isTauriRuntime()) return null;
     try {
-      const updated = await ipc.updateEvent(input);
+      const updated = await ipc.updateEvent({
+        ...input,
+        eventId: this.resolveEventId(input.eventId),
+      });
       await Promise.all([this.refreshEvents(), this.refreshUpNext()]);
       return updated;
     } catch (err) {
@@ -651,7 +727,10 @@ class CalendarAppStore {
   }): Promise<boolean> {
     if (!isTauriRuntime()) return false;
     try {
-      await ipc.deleteEvent(params);
+      await ipc.deleteEvent({
+        ...params,
+        eventId: this.resolveEventId(params.eventId),
+      });
       await Promise.all([this.refreshEvents(), this.refreshUpNext()]);
       return true;
     } catch (err) {
@@ -668,7 +747,10 @@ class CalendarAppStore {
   }): Promise<EventInstance | null> {
     if (!isTauriRuntime()) return null;
     try {
-      const updated = await ipc.rsvpEvent(params);
+      const updated = await ipc.rsvpEvent({
+        ...params,
+        eventId: this.resolveEventId(params.eventId),
+      });
       await Promise.all([this.refreshEvents(), this.refreshUpNext()]);
       return updated;
     } catch (err) {
@@ -690,9 +772,10 @@ class CalendarAppStore {
   }
 
   async toggleTask(taskId: string, completed: boolean): Promise<void> {
+    const resolvedId = this.resolveTaskId(taskId);
     // Optimistic update so rapid consecutive clicks are never blocked
     this.tasks = this.tasks.map((t) =>
-      t.id === taskId
+      t.id === taskId || t.id === resolvedId
         ? {
             ...t,
             status: completed ? 'completed' : 'needsAction',
@@ -702,7 +785,7 @@ class CalendarAppStore {
     );
     if (!isTauriRuntime()) return;
     try {
-      await ipc.toggleTask({ taskId, completed });
+      await ipc.toggleTask({ taskId: resolvedId, completed });
       void this.refreshTasks();
     } catch (err) {
       this.errorBanner = extractErrorMessage(err, i18n.dict.errors.saveFailed);
@@ -713,7 +796,10 @@ class CalendarAppStore {
   async updateTask(input: UpdateTaskInput): Promise<void> {
     if (!isTauriRuntime()) return;
     try {
-      await ipc.updateTask(input);
+      await ipc.updateTask({
+        ...input,
+        taskId: this.resolveTaskId(input.taskId),
+      });
       await this.refreshTasks();
     } catch (err) {
       this.errorBanner = extractErrorMessage(err, i18n.dict.errors.saveFailed);
@@ -723,7 +809,7 @@ class CalendarAppStore {
   async deleteTask(taskId: string): Promise<void> {
     if (!isTauriRuntime()) return;
     try {
-      await ipc.deleteTask({ taskId });
+      await ipc.deleteTask({ taskId: this.resolveTaskId(taskId) });
       await this.refreshTasks();
     } catch (err) {
       this.errorBanner = extractErrorMessage(err, i18n.dict.errors.saveFailed);

@@ -392,7 +392,7 @@
         if (created) onSaved(created);
       } else if (!canEditSchedule) {
         const updated = await appStore.updateEvent({
-          eventId: existing.eventId,
+          eventId: appStore.resolveEventId(existing.eventId),
           scope: existing.isRecurring ? scope : 'single',
           instanceStart: existing.originalStartTime ?? existing.startAt,
           colorId,
@@ -403,7 +403,7 @@
         if (updated) onSaved(updated);
       } else {
         const updated = await appStore.updateEvent({
-          eventId: existing.eventId,
+          eventId: appStore.resolveEventId(existing.eventId),
           scope: existing.isRecurring ? scope : 'all',
           instanceStart: existing.originalStartTime ?? existing.startAt,
           calendarId,

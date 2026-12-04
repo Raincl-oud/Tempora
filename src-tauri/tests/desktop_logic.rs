@@ -3,7 +3,9 @@ use std::collections::{HashMap, HashSet};
 use chrono::{TimeZone, Utc};
 use chrono_tz::Asia::Jakarta;
 use gcalender_lib::desktop::next_event::compute_taskbar_model;
-use gcalender_lib::desktop::scheduler::{format_event_subtitle, select_due_reminders};
+use gcalender_lib::desktop::scheduler::{
+    format_event_subtitle, format_snooze_subtitle, is_daily_digest_due, select_due_reminders,
+};
 use gcalender_lib::desktop::toast_xml::{
     build_event_toast_xml, build_event_toast_xml_for_record, build_tasks_digest_toast_xml,
     escape_xml, parse_toast_uri, resolve_toast_primary_action,
@@ -18,7 +20,7 @@ use gcalender_lib::models::{
     MeetingProvider, Provenance, ReminderMethod, ReminderRule, RsvpStatus, TimeFormat,
     ToastDeepLinkAction,
 };
-use gcalender_lib::recurrence::{build_event_instance, extract_meeting_url};
+use gcalender_lib::recurrence::{build_event_instance, expand_events, extract_meeting_url};
 
 fn timed_instance(
     id: &str,
@@ -871,4 +873,332 @@ fn api_error_to_app_error_maps_client_4xx_to_non_retryable_error_while_keeping_n
     let err_auth = api_error_to_app_error(ApiError::Unauthorized("revoked".to_string()));
     assert_eq!(err_auth.code, AppErrorCode::Auth);
     assert!(!err_auth.retryable);
+}
+
+#[test]
+fn batch4_wrong_day_and_wrong_weekday_recurrence_never_fire_at_same_hhmm() {
+    use gcalender_lib::models::AccessRole;
+
+    let cal = CalendarRecord {
+        id: "cal_1".to_string(),
+        summary: "Main".to_string(),
+        description: String::new(),
+        time_zone: "Asia/Jakarta".to_string(),
+        color_id: None,
+        background_color: "#1A73E8".to_string(),
+        foreground_color: "#FFFFFF".to_string(),
+        access_role: AccessRole::Owner,
+        is_primary: true,
+        is_selected: true,
+        default_reminders: vec![ReminderRule {
+            method: ReminderMethod::Popup,
+            minutes: 10,
+        }],
+        all_day_default_reminders: vec![],
+        provenance: Provenance::Local,
+        has_sync_token: false,
+        updated_at: "2026-12-01T00:00:00Z".to_string(),
+        sync_token: None,
+        etag: None,
+        deleted_at: None,
+    };
+
+    // Monday recurring event 09:00-10:00 WIB (02:00-03:00Z), 2026-12-07 is Monday
+    let rec_master = EventRecord {
+        id: "evt_mon".to_string(),
+        calendar_id: "cal_1".to_string(),
+        ical_uid: None,
+        summary: "Monday Standup".to_string(),
+        description: String::new(),
+        location: String::new(),
+        start_at: "2026-12-07T02:00:00Z".to_string(),
+        end_at: "2026-12-07T03:00:00Z".to_string(),
+        start_tz: "Asia/Jakarta".to_string(),
+        end_tz: "Asia/Jakarta".to_string(),
+        is_all_day: false,
+        color_id: None,
+        status: EventStatus::Confirmed,
+        visibility: "default".to_string(),
+        transparency: "opaque".to_string(),
+        rrule: Some("FREQ=WEEKLY;BYDAY=MO".to_string()),
+        exdate: vec![],
+        rdate: vec![],
+        recurring_event_id: None,
+        original_start_time: None,
+        use_default_reminders: true,
+        reminders_overrides: vec![],
+        organizer_email: None,
+        organizer_display_name: None,
+        is_organizer: true,
+        guests_can_modify: false,
+        self_rsvp: RsvpStatus::Accepted,
+        attendees: vec![],
+        conference_url: None,
+        conference_data_json: None,
+        pending_meet: false,
+        pending_send_updates: None,
+        provenance: Provenance::Local,
+        etag: None,
+        updated_at: "2026-12-01T00:00:00Z".to_string(),
+        deleted_at: None,
+    };
+
+    let mut cals = HashMap::new();
+    cals.insert(cal.id.clone(), cal);
+    let mut records = HashMap::new();
+    records.insert(rec_master.id.clone(), rec_master.clone());
+
+    let range_start = Utc.with_ymd_and_hms(2026, 12, 6, 0, 0, 0).unwrap();
+    let range_end = Utc.with_ymd_and_hms(2026, 12, 20, 0, 0, 0).unwrap();
+    let instances = expand_events(&[rec_master], &[], &cals, range_start, range_end, Jakarta);
+    assert_eq!(instances.len(), 2);
+
+    let settings = AppSettings::default();
+    // Tuesday Dec 8 at 08:50 WIB (01:50Z) — same HH:mm as trigger for Monday, MUST NOT fire!
+    let tuesday_same_hhmm = Utc.with_ymd_and_hms(2026, 12, 8, 1, 50, 0).unwrap();
+    assert!(select_due_reminders(
+        tuesday_same_hhmm,
+        Jakarta,
+        false,
+        &instances,
+        &records,
+        &cals,
+        &settings,
+        |_, _, _| false,
+    )
+    .is_empty());
+    assert!(select_due_reminders(
+        tuesday_same_hhmm,
+        Jakarta,
+        true,
+        &instances,
+        &records,
+        &cals,
+        &settings,
+        |_, _, _| false,
+    )
+    .is_empty());
+
+    // Sunday Dec 6 at 08:50 WIB — day BEFORE Monday Dec 7, MUST NOT fire!
+    let sunday_before = Utc.with_ymd_and_hms(2026, 12, 6, 1, 50, 0).unwrap();
+    assert!(select_due_reminders(
+        sunday_before,
+        Jakarta,
+        false,
+        &instances,
+        &records,
+        &cals,
+        &settings,
+        |_, _, _| false,
+    )
+    .is_empty());
+
+    // Monday Dec 7 at 08:50 WIB (01:50Z) — EXACT day + HH:mm -> fires once!
+    let monday_exact = Utc.with_ymd_and_hms(2026, 12, 7, 1, 50, 0).unwrap();
+    let due = select_due_reminders(
+        monday_exact,
+        Jakarta,
+        false,
+        &instances,
+        &records,
+        &cals,
+        &settings,
+        |_, _, _| false,
+    );
+    assert_eq!(due.len(), 1);
+    assert_eq!(due[0].instance_start, "2026-12-07T02:00:00Z");
+}
+
+#[test]
+fn batch4_multiday_advance_reminders_and_snooze_subtitles_and_digest_epoch() {
+    use gcalender_lib::models::AccessRole;
+
+    let cal = CalendarRecord {
+        id: "cal_1".to_string(),
+        summary: "Main".to_string(),
+        description: String::new(),
+        time_zone: "Asia/Jakarta".to_string(),
+        color_id: None,
+        background_color: "#1A73E8".to_string(),
+        foreground_color: "#FFFFFF".to_string(),
+        access_role: AccessRole::Owner,
+        is_primary: true,
+        is_selected: true,
+        default_reminders: vec![ReminderRule {
+            method: ReminderMethod::Popup,
+            minutes: 1440,
+        }],
+        all_day_default_reminders: vec![],
+        provenance: Provenance::Local,
+        has_sync_token: false,
+        updated_at: "2026-12-01T00:00:00Z".to_string(),
+        sync_token: None,
+        etag: None,
+        deleted_at: None,
+    };
+
+    // Event tomorrow (2026-12-05 09:00-10:00 WIB == 02:00-03:00Z)
+    let ev_tmr = EventRecord {
+        id: "evt_adv".to_string(),
+        calendar_id: "cal_1".to_string(),
+        ical_uid: None,
+        summary: "Flight".to_string(),
+        description: String::new(),
+        location: "Terminal 3".to_string(),
+        start_at: "2026-12-05T02:00:00Z".to_string(),
+        end_at: "2026-12-05T03:00:00Z".to_string(),
+        start_tz: "Asia/Jakarta".to_string(),
+        end_tz: "Asia/Jakarta".to_string(),
+        is_all_day: false,
+        color_id: None,
+        status: EventStatus::Confirmed,
+        visibility: "default".to_string(),
+        transparency: "opaque".to_string(),
+        rrule: None,
+        exdate: vec![],
+        rdate: vec![],
+        recurring_event_id: None,
+        original_start_time: None,
+        use_default_reminders: false,
+        reminders_overrides: vec![ReminderRule {
+            method: ReminderMethod::Popup,
+            minutes: 1440,
+        }],
+        organizer_email: None,
+        organizer_display_name: None,
+        is_organizer: true,
+        guests_can_modify: false,
+        self_rsvp: RsvpStatus::Accepted,
+        attendees: vec![],
+        conference_url: None,
+        conference_data_json: None,
+        pending_meet: false,
+        pending_send_updates: None,
+        provenance: Provenance::Local,
+        etag: None,
+        updated_at: "2026-12-01T00:00:00Z".to_string(),
+        deleted_at: None,
+    };
+
+    let mut cals = HashMap::new();
+    cals.insert(cal.id.clone(), cal.clone());
+    let mut records = HashMap::new();
+    records.insert(ev_tmr.id.clone(), ev_tmr.clone());
+    let inst_tmr = build_event_instance(&ev_tmr, Some(&cal), false, false);
+
+    // 2026-12-04 09:00 WIB == 02:00Z (exact 1440m ahead)
+    let now = Utc.with_ymd_and_hms(2026, 12, 4, 2, 0, 0).unwrap();
+    let mut settings_id = AppSettings::default();
+    settings_id.language = Language::Id;
+    let mut settings_en = AppSettings::default();
+    settings_en.language = Language::En;
+
+    let due_id = select_due_reminders(
+        now,
+        Jakarta,
+        false,
+        &[inst_tmr.clone()],
+        &records,
+        &cals,
+        &settings_id,
+        |_, _, _| false,
+    );
+    assert_eq!(due_id.len(), 1);
+    assert_eq!(
+        due_id[0].subtitle,
+        "1 hari lagi · Besok, 09:00 - 10:00 · Terminal 3"
+    );
+
+    assert_eq!(
+        format_event_subtitle(&inst_tmr, 1440, now, false, Jakarta, &settings_en),
+        "In 1 day · Tomorrow, 09:00 - 10:00 · Terminal 3"
+    );
+
+    // 3 days ahead (Dec 7 from Dec 4)
+    let dec7_inst = timed_instance(
+        "evt_dec7",
+        "Demo Day",
+        "2026-12-07T02:00:00Z",
+        "2026-12-07T03:00:00Z",
+        "#1A73E8",
+    );
+    assert_eq!(
+        format_event_subtitle(&dec7_inst, 4320, now, false, Jakarta, &settings_id),
+        "3 hari lagi · 7 Des, 09:00 - 10:00"
+    );
+    assert_eq!(
+        format_event_subtitle(&dec7_inst, 4320, now, false, Jakarta, &settings_en),
+        "In 3 days · Dec 7, 09:00 - 10:00"
+    );
+
+    // All-day tomorrow includes explicit date
+    let mut ad_tmr = all_day_instance("evt_ad_tmr", "Trip", "2026-12-05", "2026-12-06");
+    ad_tmr.location = "Bali".to_string();
+    assert_eq!(
+        format_event_subtitle(&ad_tmr, 1440, now, false, Jakarta, &settings_id),
+        "1 hari lagi · Besok · Bali"
+    );
+    assert_eq!(
+        format_event_subtitle(&ad_tmr, 1440, now, false, Jakarta, &settings_en),
+        "In 1 day · Tomorrow · Bali"
+    );
+
+    // Snooze subtitle formats event date & range cleanly
+    assert_eq!(
+        format_snooze_subtitle(&ev_tmr, "2026-12-05T02:00:00Z", now, Jakarta, &settings_id),
+        "Besok, 09:00 - 10:00 · Terminal 3"
+    );
+    assert_eq!(
+        format_snooze_subtitle(&ev_tmr, "2026-12-05T02:00:00Z", now, Jakarta, &settings_en),
+        "Tomorrow, 09:00 - 10:00 · Terminal 3"
+    );
+
+    // Daily tasks digest timezone-aware epoch check (including NY spring-forward DST gap)
+    assert_eq!(
+        is_daily_digest_due(
+            Utc.with_ymd_and_hms(2026, 12, 4, 0, 59, 59).unwrap(), // 07:59:59 WIB
+            Jakarta,
+            "08:00",
+            None
+        ),
+        None
+    );
+    assert_eq!(
+        is_daily_digest_due(
+            Utc.with_ymd_and_hms(2026, 12, 4, 1, 0, 0).unwrap(), // 08:00:00 WIB
+            Jakarta,
+            "08:00",
+            None
+        ),
+        Some("2026-12-04".to_string())
+    );
+    assert_eq!(
+        is_daily_digest_due(
+            Utc.with_ymd_and_hms(2026, 12, 4, 5, 0, 0).unwrap(),
+            Jakarta,
+            "08:00",
+            Some("2026-12-04")
+        ),
+        None
+    );
+    let ny: chrono_tz::Tz = "America/New_York".parse().unwrap();
+    // 2026-03-08 02:30 AM NY doesn't exist (spring forward), target shifts cleanly to 03:30 EDT == 07:30 UTC
+    assert_eq!(
+        is_daily_digest_due(
+            Utc.with_ymd_and_hms(2026, 3, 8, 7, 29, 0).unwrap(),
+            ny,
+            "02:30",
+            None
+        ),
+        None
+    );
+    assert_eq!(
+        is_daily_digest_due(
+            Utc.with_ymd_and_hms(2026, 3, 8, 7, 30, 0).unwrap(),
+            ny,
+            "02:30",
+            None
+        ),
+        Some("2026-03-08".to_string())
+    );
 }

@@ -64,9 +64,12 @@ fn parse_instance_base_start_utc(
     instance_start: &str,
     local_tz: Tz,
 ) -> Option<DateTime<Utc>> {
-    if is_all_day || instance_start.len() == 10 {
-        let ymd = instance_start.get(..10)?;
-        let date = NaiveDate::parse_from_str(ymd, "%Y-%m-%d").ok()?;
+    let trimmed = instance_start.trim();
+    if is_all_day {
+        if trimmed.len() != 10 {
+            return None;
+        }
+        let date = NaiveDate::parse_from_str(trimmed, "%Y-%m-%d").ok()?;
         let midnight = date.and_time(NaiveTime::from_hms_opt(0, 0, 0)?);
         let utc_dt = match local_tz.from_local_datetime(&midnight) {
             LocalResult::Single(dt) => dt.with_timezone(&Utc),
@@ -75,10 +78,28 @@ fn parse_instance_base_start_utc(
         };
         Some(utc_dt)
     } else {
-        DateTime::parse_from_rfc3339(instance_start)
+        DateTime::parse_from_rfc3339(trimmed)
             .ok()
             .map(|dt| dt.with_timezone(&Utc))
     }
+}
+
+pub fn is_trigger_due_at_epoch(
+    fire_at: DateTime<Utc>,
+    window_start: DateTime<Utc>,
+    window_end: DateTime<Utc>,
+    local_tz: Tz,
+    is_catchup: bool,
+    today_local_date: NaiveDate,
+) -> bool {
+    let fire_ms = fire_at.timestamp_millis();
+    if fire_ms < window_start.timestamp_millis() || fire_ms > window_end.timestamp_millis() {
+        return false;
+    }
+    if is_catchup && fire_at.with_timezone(&local_tz).date_naive() != today_local_date {
+        return false;
+    }
+    true
 }
 
 pub fn resolve_popup_triggers(

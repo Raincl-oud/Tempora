@@ -76,6 +76,7 @@ pub async fn snooze_reminder(
     if trimmed_id.is_empty() {
         return Err(AppError::validation("eventId cannot be empty"));
     }
+    let resolved_id = state.db.resolve_event_id(trimmed_id);
 
     let mins = minutes
         .unwrap_or_else(|| {
@@ -93,7 +94,7 @@ pub async fn snooze_reminder(
 
     state
         .db
-        .insert_snoozed_reminder(trimmed_id, &instance_start, &fire_at)?;
+        .insert_snoozed_reminder(&resolved_id, &instance_start, &fire_at)?;
 
     let _ = state
         .desktop_tx

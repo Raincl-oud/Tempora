@@ -356,7 +356,7 @@ impl CalendarApiClient {
         ))
         .map_err(|e| ApiError::Parse(e.to_string()))?;
 
-        {
+        if create_meet || send_updates.is_some() {
             let mut qp = url.query_pairs_mut();
             if create_meet {
                 qp.append_pair("conferenceDataVersion", "1");
@@ -404,7 +404,7 @@ impl CalendarApiClient {
         ))
         .map_err(|e| ApiError::Parse(e.to_string()))?;
 
-        {
+        if create_meet || send_updates.is_some() {
             let mut qp = url.query_pairs_mut();
             if create_meet {
                 qp.append_pair("conferenceDataVersion", "1");
@@ -432,6 +432,46 @@ impl CalendarApiClient {
         let val: Value = serde_json::from_str(&body).map_err(|e| ApiError::Parse(e.to_string()))?;
         parse_google_event_json(&val, calendar_id, calendar_tz)
             .ok_or_else(|| ApiError::Parse("Missing id in patched Google event".to_string()))
+    }
+
+    pub async fn move_event(
+        &self,
+        access_token: &str,
+        source_calendar_id: &str,
+        event_id: &str,
+        destination_calendar_id: &str,
+        destination_tz: &str,
+        send_updates: Option<SendUpdates>,
+    ) -> Result<EventRecord, ApiError> {
+        let mut url = url::Url::parse(&format!(
+            "{}/calendars/{}/events/{}/move",
+            self.base_url,
+            urlencoding_segment(source_calendar_id),
+            urlencoding_segment(event_id)
+        ))
+        .map_err(|e| ApiError::Parse(e.to_string()))?;
+        {
+            let mut qp = url.query_pairs_mut();
+            qp.append_pair("destination", destination_calendar_id);
+            if let Some(su) = send_updates {
+                qp.append_pair("sendUpdates", su.as_str());
+            }
+        }
+        let resp = self
+            .http
+            .post(url)
+            .bearer_auth(access_token)
+            .send()
+            .await
+            .map_err(|e| ApiError::Network(e.to_string()))?;
+        let status = resp.status();
+        let body = resp.text().await.map_err(|e| ApiError::Network(e.to_string()))?;
+        if !status.is_success() {
+            return Err(classify_http_status(status, body));
+        }
+        let val: Value = serde_json::from_str(&body).map_err(|e| ApiError::Parse(e.to_string()))?;
+        parse_google_event_json(&val, destination_calendar_id, destination_tz)
+            .ok_or_else(|| ApiError::Parse("Missing id in moved Google event".to_string()))
     }
 
     pub async fn delete_event(
@@ -522,12 +562,26 @@ pub fn event_to_google_patch_json(ev: &EventRecord, create_meet: bool) -> Value 
 
 fn event_to_google_json_inner(ev: &EventRecord, create_meet: bool, is_patch: bool) -> Value {
     let start_obj = if ev.is_all_day {
-        json!({ "date": ev.start_at.get(..10).unwrap_or(&ev.start_at) })
+        let date = ev.start_at.get(..10).unwrap_or(&ev.start_at);
+        if is_patch {
+            json!({ "date": date, "dateTime": Value::Null, "timeZone": Value::Null })
+        } else {
+            json!({ "date": date })
+        }
+    } else if is_patch {
+        json!({ "date": Value::Null, "dateTime": ev.start_at, "timeZone": ev.start_tz })
     } else {
         json!({ "dateTime": ev.start_at, "timeZone": ev.start_tz })
     };
     let end_obj = if ev.is_all_day {
-        json!({ "date": ev.end_at.get(..10).unwrap_or(&ev.end_at) })
+        let date = ev.end_at.get(..10).unwrap_or(&ev.end_at);
+        if is_patch {
+            json!({ "date": date, "dateTime": Value::Null, "timeZone": Value::Null })
+        } else {
+            json!({ "date": date })
+        }
+    } else if is_patch {
+        json!({ "date": Value::Null, "dateTime": ev.end_at, "timeZone": ev.end_tz })
     } else {
         json!({ "dateTime": ev.end_at, "timeZone": ev.end_tz })
     };

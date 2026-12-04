@@ -3,6 +3,7 @@
   import { AlertTriangle, Sparkles, X } from 'lucide-svelte';
   import { appStore } from '../lib/stores/app.svelte';
   import { i18n } from '../lib/i18n.svelte';
+  import { createHorizontalSwipeController } from '../lib/swipe';
   import TopBar from '../components/TopBar.svelte';
   import LeftSidebar from '../components/LeftSidebar.svelte';
   import DayWeekGrid from '../components/DayWeekGrid.svelte';
@@ -84,22 +85,55 @@
     selectedEvent?.instanceKey ?? previewEvent?.instanceKey ?? null,
   );
 
-  // Keep selectedEvent & previewEvent fresh after background updates
+  function syncRemappedEvent(cur: EventInstance): EventInstance | null {
+    const resolvedId = appStore.resolveEventId(cur.eventId);
+    const resolvedKey = cur.instanceKey.startsWith(`${cur.eventId}::`)
+      ? `${resolvedId}::${cur.instanceKey.slice(cur.eventId.length + 2)}`
+      : `${resolvedId}::${cur.startAt}`;
+    const fresh =
+      appStore.events.find((e) => e.instanceKey === cur.instanceKey) ??
+      appStore.events.find((e) => e.instanceKey === resolvedKey) ??
+      (resolvedId !== cur.eventId
+        ? appStore.events.find((e) => e.eventId === resolvedId && e.startAt === cur.startAt)
+        : undefined);
+    if (fresh) {
+      return fresh === cur ? null : fresh;
+    }
+    if (resolvedId !== cur.eventId || resolvedKey !== cur.instanceKey) {
+      return { ...cur, eventId: resolvedId, instanceKey: resolvedKey };
+    }
+    return null;
+  }
+
+  // Keep active event overlays synchronized after background refresh or live ID remap
   $effect(() => {
+    void appStore.remapRevision;
+    void appStore.events;
     if (selectedEvent) {
-      const key = selectedEvent.instanceKey;
-      const fresh = appStore.events.find((e) => e.instanceKey === key);
-      if (fresh) selectedEvent = fresh;
+      const next = syncRemappedEvent(selectedEvent);
+      if (next) selectedEvent = next;
     }
     if (previewEvent) {
-      const key = previewEvent.instanceKey;
-      const fresh = appStore.events.find((e) => e.instanceKey === key);
-      if (fresh) previewEvent = fresh;
+      const next = syncRemappedEvent(previewEvent);
+      if (next) previewEvent = next;
+    }
+    if (contextMenu) {
+      const next = syncRemappedEvent(contextMenu.event);
+      if (next) contextMenu = { ...contextMenu, event: next };
+    }
+    if (pendingDeleteEvent) {
+      const next = syncRemappedEvent(pendingDeleteEvent);
+      if (next) pendingDeleteEvent = next;
+    }
+    if (pendingReschedule) {
+      const next = syncRemappedEvent(pendingReschedule.ev);
+      if (next) pendingReschedule = { ...pendingReschedule, ev: next };
     }
   });
 
   // Auto-focus an event passed via open_window / pendingFocus
   $effect(() => {
+    void appStore.remapRevision;
     const focus = appStore.pendingFocus;
     if (!focus || appStore.loading) return;
     const parsedDate = Date.parse(focus.instanceStart);
@@ -110,9 +144,10 @@
         return;
       }
     }
+    const focusId = appStore.resolveEventId(focus.eventId);
     const found =
-      appStore.events.find((e) => e.eventId === focus.eventId) ??
-      appStore.upNextEvents.find((e) => e.eventId === focus.eventId);
+      appStore.events.find((e) => e.eventId === focusId || e.eventId === focus.eventId) ??
+      appStore.upNextEvents.find((e) => e.eventId === focusId || e.eventId === focus.eventId);
     if (found) {
       appStore.pendingFocus = null;
       openDetail(found);
@@ -273,12 +308,10 @@
 
     window.addEventListener('keydown', onKeyDown);
 
-    // Touchpad 2-finger horizontal swipe navigation (#6)
-    let accumX = 0;
-    let swipeLocked = false;
+    // Touchpad 2-finger horizontal swipe navigation with continuous inertia lock
+    const swipeCtrl = createHorizontalSwipeController({ quietUnlockMs: 200 });
     let swipeIdleTimer: ReturnType<typeof setTimeout> | null = null;
     let swipeQuietTimer: ReturnType<typeof setTimeout> | null = null;
-    let swipeMaxTimer: ReturnType<typeof setTimeout> | null = null;
     let swipeSnapTimer: ReturnType<typeof setTimeout> | null = null;
 
     const clearSwipeTimers = () => {
@@ -290,43 +323,32 @@
         clearTimeout(swipeQuietTimer);
         swipeQuietTimer = null;
       }
-      if (swipeMaxTimer !== null) {
-        clearTimeout(swipeMaxTimer);
-        swipeMaxTimer = null;
-      }
       if (swipeSnapTimer !== null) {
         clearTimeout(swipeSnapTimer);
         swipeSnapTimer = null;
       }
     };
 
-    const unlockSwipe = () => {
-      swipeLocked = false;
-      if (swipeQuietTimer !== null) {
-        clearTimeout(swipeQuietTimer);
+    const scheduleQuietUnlock = () => {
+      if (swipeQuietTimer !== null) clearTimeout(swipeQuietTimer);
+      swipeQuietTimer = setTimeout(() => {
         swipeQuietTimer = null;
-      }
-      if (swipeMaxTimer !== null) {
-        clearTimeout(swipeMaxTimer);
-        swipeMaxTimer = null;
-      }
+        swipeCtrl.onQuietTimeout();
+      }, 200);
     };
 
     const canAnimateSwipe = () => {
-      const mode = appStore.settings.animationMode;
-      if (mode === 'off') return false;
+      if (appStore.settings.animationMode !== 'full') return false;
       const osReduced =
         typeof window !== 'undefined' &&
         window.matchMedia?.('(prefers-reduced-motion: reduce)').matches === true;
       const explicitFull =
         typeof document !== 'undefined' &&
-        document.documentElement.dataset.motionExplicit === 'true' &&
-        mode === 'full';
+        document.documentElement.dataset.motionExplicit === 'true';
       return !osReduced || explicitFull;
     };
 
     const snapBackSwipe = () => {
-      accumX = 0;
       if (!swipeStageEl) return;
       if (!canAnimateSwipe()) {
         swipeStageEl.style.transition = '';
@@ -378,15 +400,18 @@
       if (appStore.currentView === 'agenda' && appStore.agendaScope === 'all') return;
       if (mainEl && hasHorizontalScrollAncestor(e.target, mainEl)) return;
 
-      if (Math.abs(e.deltaX) <= Math.abs(e.deltaY) * 1.35 || Math.abs(e.deltaX) <= 1) {
-        return;
-      }
+      const res = swipeCtrl.onWheel({
+        deltaX: e.deltaX,
+        deltaY: e.deltaY,
+        deltaMode: e.deltaMode,
+        nowMs: e.timeStamp || performance.now(),
+      });
+      if (res.action === 'ignore') return;
 
       e.preventDefault();
 
-      if (swipeLocked) {
-        if (swipeQuietTimer !== null) clearTimeout(swipeQuietTimer);
-        swipeQuietTimer = setTimeout(unlockSwipe, 140);
+      if (res.action === 'locked') {
+        scheduleQuietUnlock();
         return;
       }
 
@@ -399,32 +424,27 @@
         swipeSnapTimer = null;
       }
 
-      accumX += e.deltaX;
-
-      if (Math.abs(accumX) >= 75) {
-        const stepDir = accumX > 0 ? 1 : -1;
-        accumX = 0;
+      if (res.action === 'commit') {
         if (swipeStageEl) {
           swipeStageEl.style.transition = '';
           swipeStageEl.style.transform = '';
         }
         if (previewEvent) closePreview();
-        swipeLocked = true;
-        swipeQuietTimer = setTimeout(unlockSwipe, 140);
-        swipeMaxTimer = setTimeout(unlockSwipe, 550);
-        appStore.stepPeriod(stepDir);
+        scheduleQuietUnlock();
+        appStore.stepPeriod(res.stepDir);
         return;
       }
 
       if (canAnimateSwipe() && swipeStageEl) {
-        const damped = Math.min(64, Math.abs(accumX) * 0.42);
-        const tx = (accumX > 0 ? -1 : 1) * damped;
+        const damped = Math.min(64, Math.abs(res.accumX) * 0.42);
+        const tx = (res.accumX > 0 ? -1 : 1) * damped;
         swipeStageEl.style.transition = 'none';
         swipeStageEl.style.transform = `translate3d(${tx}px, 0, 0)`;
       }
 
       swipeIdleTimer = setTimeout(() => {
         swipeIdleTimer = null;
+        swipeCtrl.reset();
         snapBackSwipe();
       }, 120);
     };
@@ -439,6 +459,7 @@
       resetSuppressedDismiss();
       clearDetailCloseTimer();
       clearSwipeTimers();
+      swipeCtrl.reset();
       currentMainEl?.removeEventListener('wheel', onMainWheel);
       window.removeEventListener('resize', onResize);
       window.removeEventListener('pointerdown', onPointerDown, true);
