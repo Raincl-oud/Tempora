@@ -1,8 +1,17 @@
 # Version Tracker
 
-Current: **0.25.4**
+Current: **0.30.7**
 
 ## History
+- 2026-12-04 | **0.30.7** (from 0.25.4) | `+0M +5m +3f` | Updated code/application
+  - `fix`: Perbaiki popup taskbar mini toolbar terpotong di bagian atas dan hilangkan scrollbar luar viewport
+  - `minor`: Kunci area header, Quick Add, dan judul Jadwal Mendatang agar hanya daftar item yang bisa di-scroll
+  - `minor`: Ubah alur Quick Add menjadi 2 langkah terstruktur (judul -> Enter -> tipe waktu, kalender, lokasi) tanpa auto-parse
+  - `fix`: Perbaiki aksi klik kanan Edit dan Hapus pada context menu event agar langsung membuka full editor
+  - `fix`: Terapkan scroll kondisional dan batas max-height dinamis pada mini popup event agar tidak keluar layar
+  - `minor`: Tambahkan gestur geser 2 jari horizontal touchpad untuk navigasi rentang waktu kalender
+  - `minor`: Tambahkan opsi cakupan tampilan Agenda (rentang 21 hari atau semua agenda)
+  - `minor`: Ubah indikator ikon sync dari lingkaran berputar abu-abu menjadi centang hijau setelah berhasil tersinkron
 - 2026-12-03 | **0.25.4** (from 0.19.4) | `+0M +6m +0f` | Updated code/application
   - `minor`: Redesign seluruh dropdown menu bergaya Antigravity dengan indikator centang aktif, efek hover, dan animasi buka-tutup
   - `minor`: Interaksi klik & drag slot kalender dengan blok preview durasi dan popup Quick Create bergaya Google Calendar

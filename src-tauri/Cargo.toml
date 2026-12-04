@@ -1,6 +1,6 @@
 [package]
 name = "gcalender"
-version = "0.25.4"
+version = "0.30.7"
 description = "Standalone Windows 11 Google Calendar desktop app"
 authors = ["GCalender"]
 edition = "2024"
