@@ -248,6 +248,7 @@ class CalendarAppStore {
   private toastTimer: ReturnType<typeof setTimeout> | null = null;
   private toastCloseTimer: ReturnType<typeof setTimeout> | null = null;
   private toastSeq = 0;
+  private eventsQuerySeq = 0;
   private unlisteners: (() => void)[] = [];
   private tickTimer: ReturnType<typeof setInterval> | null = null;
   private mediaQuery: MediaQueryList | null = null;
@@ -435,10 +436,15 @@ class CalendarAppStore {
   }
 
   async refreshEvents(): Promise<void> {
-    if (!isTauriRuntime()) return;
+    const seq = ++this.eventsQuerySeq;
+    if (!isTauriRuntime()) {
+      this.eventsLoading = false;
+      return;
+    }
     const ids = this.selectedCalendarIds;
     if (ids.length === 0) {
       this.events = [];
+      this.eventsLoading = false;
       return;
     }
     const { start, end } = getVisibleQueryRange(
@@ -449,15 +455,20 @@ class CalendarAppStore {
     );
     this.eventsLoading = true;
     try {
-      this.events = await ipc.queryEventInstances({
+      const rows = await ipc.queryEventInstances({
         rangeStart: toUtcRfc3339(start),
         rangeEnd: toUtcRfc3339(end),
         calendarIds: ids,
       });
+      if (seq !== this.eventsQuerySeq) return;
+      this.events = rows;
     } catch (err) {
+      if (seq !== this.eventsQuerySeq) return;
       this.errorBanner = extractErrorMessage(err, i18n.dict.errors.loadFailed);
     } finally {
-      this.eventsLoading = false;
+      if (seq === this.eventsQuerySeq) {
+        this.eventsLoading = false;
+      }
     }
   }
 

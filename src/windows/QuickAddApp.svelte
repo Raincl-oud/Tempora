@@ -125,7 +125,7 @@
     const endDt = new Date(startDt.getTime() + 3600_000);
     isAllDay = false;
     startDate = toLocalYmd(startDt);
-    endDate = toLocalYmd(endDt);
+    endDate = startDate;
     startTime = `${pad2(startDt.getHours())}:00`;
     endTime = `${pad2(endDt.getHours())}:00`;
     if (!selectedCalendarId) {
@@ -149,7 +149,11 @@
     const [eh, em] = endTime.split(':').map(Number);
     const s = parseYmd(startDate);
     s.setHours(sh || 0, sm || 0, 0, 0);
-    const e = parseYmd(effEnd);
+    const endDay =
+      endTime === '00:00' && startTime !== '00:00'
+        ? addDaysYmd(startDate, 1)
+        : startDate;
+    const e = parseYmd(endDay);
     e.setHours(eh || 0, em || 0, 0, 0);
     if (e <= s) return null;
     return {
@@ -301,6 +305,7 @@
             aria-pressed={!isAllDay}
             onclick={() => {
               isAllDay = false;
+              endDate = startDate;
               formError = null;
             }}
             class="flex-1 rounded-full py-1 text-center"
@@ -332,6 +337,11 @@
           <input
             type="date"
             bind:value={startDate}
+            oninput={() => {
+              if (!isAllDay || !endDate || startDate > endDate) {
+                endDate = startDate;
+              }
+            }}
             aria-label={d.editor.startDate}
             class="tabular-nums h-8 min-w-[120px] flex-1 rounded-lg border px-2 text-[12px]"
             style="background-color: var(--bg-surface); border-color: var(--border-subtle); color: var(--text-primary);"
@@ -344,11 +354,9 @@
               class="tabular-nums h-8 w-24 rounded-lg border px-2 text-[12px]"
               style="background-color: var(--bg-surface); border-color: var(--border-subtle); color: var(--text-primary);"
             />
-          {/if}
-          <span class="px-0.5 text-[11px]" style="color: var(--text-muted);">
-            {d.editor.untilWord}
-          </span>
-          {#if !isAllDay}
+            <span class="px-0.5 text-[11px]" style="color: var(--text-muted);">
+              {d.editor.untilWord}
+            </span>
             <input
               type="time"
               bind:value={endTime}
@@ -356,14 +364,18 @@
               class="tabular-nums h-8 w-24 rounded-lg border px-2 text-[12px]"
               style="background-color: var(--bg-surface); border-color: var(--border-subtle); color: var(--text-primary);"
             />
+          {:else}
+            <span class="px-0.5 text-[11px]" style="color: var(--text-muted);">
+              {d.editor.untilWord}
+            </span>
+            <input
+              type="date"
+              bind:value={endDate}
+              aria-label={d.editor.endDate}
+              class="tabular-nums h-8 min-w-[120px] flex-1 rounded-lg border px-2 text-[12px]"
+              style="background-color: var(--bg-surface); border-color: var(--border-subtle); color: var(--text-primary);"
+            />
           {/if}
-          <input
-            type="date"
-            bind:value={endDate}
-            aria-label={d.editor.endDate}
-            class="tabular-nums h-8 min-w-[120px] flex-1 rounded-lg border px-2 text-[12px]"
-            style="background-color: var(--bg-surface); border-color: var(--border-subtle); color: var(--text-primary);"
-          />
         </div>
 
         <!-- Target Calendar & Location -->

@@ -99,13 +99,12 @@
       void tauriEvents
         .onPopoverShown(({ animate }) => {
           appStore.pendingFocus = null;
+          resetQuickAdd();
           animateEntrance = animate && appStore.settings.animationMode !== 'off';
           showSeq += 1;
           void appStore.refreshUpNext();
           requestAnimationFrame(() => {
-            if (quickStep === 1) {
-              quickInputEl?.focus({ preventScroll: true });
-            }
+            quickInputEl?.focus({ preventScroll: true });
           });
         })
         .then((un) => {
@@ -243,7 +242,7 @@
     const endDt = new Date(startDt.getTime() + 3600_000);
     step2AllDay = false;
     step2StartDate = toLocalYmd(startDt);
-    step2EndDate = toLocalYmd(endDt);
+    step2EndDate = step2StartDate;
     step2StartTime = `${pad2(startDt.getHours())}:00`;
     step2EndTime = `${pad2(endDt.getHours())}:00`;
     step2CalendarId = defaultTargetCalendarId;
@@ -266,7 +265,11 @@
     const [eh, em] = step2EndTime.split(':').map(Number);
     const s = parseYmd(step2StartDate);
     s.setHours(sh || 0, sm || 0, 0, 0);
-    const e = parseYmd(step2EndDate || step2StartDate);
+    const endDay =
+      step2EndTime === '00:00' && step2StartTime !== '00:00'
+        ? addDaysYmd(step2StartDate, 1)
+        : step2StartDate;
+    const e = parseYmd(endDay);
     e.setHours(eh || 0, em || 0, 0, 0);
     if (e <= s) return null;
     return {
@@ -615,6 +618,7 @@
                 aria-pressed={!step2AllDay}
                 onclick={() => {
                   step2AllDay = false;
+                  step2EndDate = step2StartDate;
                   quickError = null;
                 }}
                 class="flex-1 rounded-full py-1 text-center"

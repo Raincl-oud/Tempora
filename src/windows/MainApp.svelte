@@ -370,7 +370,8 @@
         calendarRemModal ||
         contextMenu ||
         pendingDeleteEvent ||
-        pendingReschedule
+        pendingReschedule ||
+        appStore.pendingMigration
       ) {
         return;
       }
@@ -407,6 +408,7 @@
           swipeStageEl.style.transition = '';
           swipeStageEl.style.transform = '';
         }
+        if (previewEvent) closePreview();
         swipeLocked = true;
         swipeQuietTimer = setTimeout(unlockSwipe, 140);
         swipeMaxTimer = setTimeout(unlockSwipe, 550);
@@ -811,9 +813,10 @@
     </div>
 
     <main bind:this={mainEl} class="relative z-0 isolate min-w-0 flex-1 overflow-hidden">
-      {#key `${appStore.currentView}-${appStore.navTransitionKey}`}
-        <div bind:this={swipeStageEl} class="h-full {viewSlideClass}">
-          {#if appStore.currentView === 'day'}
+      <div bind:this={swipeStageEl} class="h-full">
+        {#key `${appStore.currentView}-${appStore.navTransitionKey}`}
+          <div class="h-full {viewSlideClass}">
+            {#if appStore.currentView === 'day'}
             <DayWeekGrid
               daysCount={1}
               selectedEventKey={activeEventKey}
@@ -859,8 +862,9 @@
               onCreateEvent={() => openCreateModal()}
             />
           {/if}
-        </div>
-      {/key}
+          </div>
+        {/key}
+      </div>
     </main>
 
     {#if appStore.settings.rightSidebarOpen}
