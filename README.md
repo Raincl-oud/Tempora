@@ -1,6 +1,6 @@
-# GCalender
+# Tempora
 
-Standalone native **Windows 11 desktop client for Google Calendar & Google Tasks** — built with **Tauri v2**, **Rust**, **Win32/Direct2D**, **Svelte 5**, and **SQLite (FTS5)**.
+Standalone native **Windows 11 desktop client for Google Calendar & Google Tasks** (bundled as `GCalender`) — built with **Tauri v2**, **Rust**, **Win32/Direct2D**, **Svelte 5**, and **SQLite (FTS5)**.
 
 Designed to keep your schedule out of buried browser tabs with `< 50 MB` idle background memory, a native Windows 11 taskbar mini-toolbar, full Google Calendar multi-reminder parity, and offline-first 2-way sync.
 
@@ -120,7 +120,7 @@ npm run build
 ## Project Structure
 
 ```text
-GCalender/
+tempora/
 ├── src/                        # Svelte 5 + TypeScript frontend
 │   ├── windows/                # MainApp, PopoverApp (tray), QuickAddApp (global)
 │   ├── components/             # Calendar views, modals, dropdowns, sidebars
