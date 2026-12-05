@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="src-tauri/icons/128x128.png" alt="Tempora Icon" width="88" height="88" />
+<img src="docs/assets/icon.png" alt="Tempora Logo" width="88" height="88" />
 
 # Tempora
 
