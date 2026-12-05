@@ -167,6 +167,7 @@ a:hover {
   height: 34px;
   object-fit: contain;
   display: block;
+  transition: transform 160ms var(--ease-out);
 }
 
 .nav-links {
@@ -213,13 +214,13 @@ a:hover {
   border: 1px solid transparent;
   cursor: pointer;
   transition:
-    background-color 160ms var(--ease-out),
-    border-color 160ms var(--ease-out),
-    transform 160ms var(--ease-out);
+    background-color 150ms ease,
+    border-color 150ms ease,
+    transform 120ms var(--ease-out);
 }
 
 .btn:active {
-  transform: scale(0.98);
+  transform: scale(0.97);
 }
 
 .btn-primary {
@@ -609,15 +610,152 @@ a:hover {
   }
 }
 
+/* Hero entrance choreography (off-main-thread CSS, non-uniform timing by role) */
+@keyframes rise-lead {
+  from {
+    opacity: 0;
+    transform: translateY(14px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes rise-support {
+  from {
+    opacity: 0;
+    transform: translateY(9px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes rise-cta {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes rise-frame {
+  from {
+    opacity: 0;
+    transform: translateY(18px) scale(0.975);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.hero h1 {
+  animation: rise-lead 560ms var(--ease-out) 0ms both;
+}
+
+.hero-lead {
+  animation: rise-support 500ms var(--ease-out) 85ms both;
+}
+
+.hero .btn-row {
+  animation: rise-cta 460ms var(--ease-out) 145ms both;
+}
+
+.hero-meta {
+  animation: fade-in 420ms var(--ease-out) 180ms both;
+}
+
+.hero-media {
+  animation: rise-frame 620ms var(--ease-out) 190ms both;
+  transition: border-color 180ms ease;
+}
+
+.showcase-frame {
+  transition: border-color 180ms ease;
+}
+
+/* Progressive scroll reveal (visible by default when JS is off) */
+.js-reveal [data-reveal] {
+  opacity: 0;
+  transform: translateY(12px);
+  transition:
+    opacity 460ms var(--ease-out) var(--reveal-delay, 0ms),
+    transform 460ms var(--ease-out) var(--reveal-delay, 0ms);
+}
+
+.js-reveal [data-reveal="frame"] {
+  transform: translateY(14px) scale(0.98);
+  transition:
+    opacity 520ms var(--ease-out) var(--reveal-delay, 0ms),
+    transform 520ms var(--ease-out) var(--reveal-delay, 0ms);
+}
+
+.js-reveal [data-reveal].is-visible {
+  opacity: 1;
+  transform: translateY(0) scale(1);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .brand:hover img {
+    transform: scale(1.06);
+  }
+
+  .btn:hover {
+    transform: translateY(-1px);
+  }
+
+  .btn:active {
+    transform: scale(0.97);
+  }
+
+  .hero-media:hover,
+  .showcase-frame:hover {
+    border-color: var(--accent);
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   html {
     scroll-behavior: auto;
   }
 
-  *,
-  *::before,
-  *::after {
-    transition-duration: 0.01ms !important;
-    animation-duration: 0.01ms !important;
+  .hero h1,
+  .hero-lead,
+  .hero .btn-row,
+  .hero-meta,
+  .hero-media {
+    animation: fade-in 180ms ease 0ms both;
+  }
+
+  .js-reveal [data-reveal],
+  .js-reveal [data-reveal="frame"] {
+    transform: none;
+    transition: opacity 180ms ease 0ms;
+  }
+
+  .brand img,
+  .btn {
+    transition: background-color 150ms ease, border-color 150ms ease;
+  }
+
+  .brand:hover img,
+  .btn:hover,
+  .btn:active {
+    transform: none;
   }
 }

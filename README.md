@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="docs/assets/icon.png" alt="Tempora Logo" width="88" height="88" />
+<img src="docs/assets/icon.png?v=3" alt="Tempora Logo" width="88" height="88" />
 
 # Tempora
 
