@@ -22,6 +22,7 @@ Native Win32/Direct2D taskbar countdown · Keep-alive tray popover · Exact Goog
 </p>
 
 <p>
+  <a href="#screenshots">Screenshots</a> •
   <a href="#highlights">Highlights</a> •
   <a href="#architecture">Architecture</a> •
   <a href="#getting-started">Getting Started</a> •
@@ -30,6 +31,10 @@ Native Win32/Direct2D taskbar countdown · Keep-alive tray popover · Exact Goog
   <a href="./VERSION.md">Changelog</a>
 </p>
 
+<br />
+
+<img src="docs/screenshots/main-dark.png" alt="Tempora Dark Mode Week View with Google Tasks Sidebar" width="100%" />
+
 </div>
 
 ---
@@ -37,6 +42,25 @@ Native Win32/Direct2D taskbar countdown · Keep-alive tray popover · Exact Goog
 ## Why Tempora?
 
 Browser tabs bury your schedule and burn hundreds of megabytes of RAM just to keep a calendar open. **Tempora** (bundled as `GCalender`) brings authentic **Google Calendar Material 3 (GM3)** to Windows 11 as a native desktop app that stays under **50 MB idle background RAM**, lives directly on your Windows 11 taskbar, and keeps working seamlessly offline.
+
+---
+
+## Screenshots
+
+<table>
+  <tr>
+    <td width="70%" valign="top" align="center">
+      <img src="docs/screenshots/main-light.png" alt="Tempora Light Mode Week View" width="100%" />
+      <br />
+      <sub><strong>Light Mode Week View</strong> — GM3 light theme, stacked overlapping cards, live Up Next countdown, and all-day task strip</sub>
+    </td>
+    <td width="30%" valign="top" align="center">
+      <img src="docs/screenshots/popover-dark.png" alt="Tempora Windows 11 Taskbar Tray Popover" width="100%" />
+      <br />
+      <sub><strong>Taskbar Tray Popover</strong> — Up Next hero card, scrollable schedule, and 2-step 3-mode Quick Add (Time Range / All Day / Task)</sub>
+    </td>
+  </tr>
+</table>
 
 ---
 
