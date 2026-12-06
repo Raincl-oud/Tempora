@@ -100,13 +100,42 @@
 
   let scrollEl: HTMLDivElement | undefined = $state();
   let gridColumnsEl: HTMLDivElement | undefined = $state();
+  let scrollbarWidth = $state(0);
+
+  function syncScrollbarWidth() {
+    if (!scrollEl) return;
+    const next = Math.max(0, scrollEl.offsetWidth - scrollEl.clientWidth);
+    if (next !== scrollbarWidth) {
+      scrollbarWidth = next;
+    }
+  }
+
+  $effect(() => {
+    void hourHeight;
+    void daysCount;
+    void appStore.settings.leftSidebarOpen;
+    void appStore.settings.rightSidebarOpen;
+    requestAnimationFrame(syncScrollbarWidth);
+  });
 
   onMount(() => {
     if (scrollEl) {
       const targetHour = Math.max(0, Math.min(16, new Date().getHours() - 2));
       scrollEl.scrollTop =
         appStore.gridScrollTop !== null ? appStore.gridScrollTop : targetHour * hourHeight;
+      syncScrollbarWidth();
     }
+
+    let ro: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined' && scrollEl) {
+      ro = new ResizeObserver(() => syncScrollbarWidth());
+      ro.observe(scrollEl);
+    }
+    window.addEventListener('resize', syncScrollbarWidth);
+    return () => {
+      ro?.disconnect();
+      window.removeEventListener('resize', syncScrollbarWidth);
+    };
   });
 
   function formatHourLabel(hour: number): string {
@@ -478,7 +507,7 @@
     style="border-color: var(--border-subtle); background-color: var(--bg-canvas);"
   >
     <!-- Weekday + Date Row -->
-    <div class="flex">
+    <div class="flex" style="padding-right: {scrollbarWidth}px;">
       <div
         class="w-14 shrink-0 border-r py-2.5 sm:py-3 text-right pr-2 text-[11px]"
         style="border-color: var(--border-grid); color: var(--text-muted);"
@@ -520,7 +549,7 @@
     {#if allDaySpans.length > 0 || hasAllDayTasks}
       <div
         class="flex border-t"
-        style="border-color: var(--border-grid);"
+        style="border-color: var(--border-grid); padding-right: {scrollbarWidth}px;"
       >
         <div
           class="flex w-14 shrink-0 items-center justify-end border-r pr-2 text-[10px] font-medium"

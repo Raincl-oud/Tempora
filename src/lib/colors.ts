@@ -7,20 +7,35 @@ export interface GoogleColorTokens {
   solidText: string;
 }
 
+export type GoogleColorKey =
+  | 'lavender'
+  | 'sage'
+  | 'grape'
+  | 'flamingo'
+  | 'banana'
+  | 'tangerine'
+  | 'peacock'
+  | 'graphite'
+  | 'blueberry'
+  | 'basil'
+  | 'tomato'
+  | 'cocoa'
+  | 'pumpkin'
+  | 'mango'
+  | 'eucalyptus'
+  | 'pistachio'
+  | 'avocado'
+  | 'citron'
+  | 'cobalt'
+  | 'wisteria'
+  | 'birch'
+  | 'radicchio'
+  | 'cherryBlossom'
+  | 'amethyst';
+
 export interface GoogleCalendarColor {
   id: string;
-  key:
-    | 'lavender'
-    | 'sage'
-    | 'grape'
-    | 'flamingo'
-    | 'banana'
-    | 'tangerine'
-    | 'peacock'
-    | 'graphite'
-    | 'blueberry'
-    | 'basil'
-    | 'tomato';
+  key: GoogleColorKey;
   nameId: string;
   nameEn: string;
   hex: string;
@@ -288,15 +303,17 @@ export const GOOGLE_EVENT_COLORS: readonly GoogleCalendarColor[] = [
   },
 ] as const;
 
-const COLOR_BY_ID = new Map<string, GoogleCalendarColor>(
+type Rgb = [number, number, number];
+
+const EVENT_COLOR_BY_ID = new Map<string, GoogleCalendarColor>(
   GOOGLE_EVENT_COLORS.map((c) => [c.id, c]),
 );
 
-const COLOR_BY_HEX = new Map<string, GoogleCalendarColor>(
+const EVENT_COLOR_BY_HEX = new Map<string, GoogleCalendarColor>(
   GOOGLE_EVENT_COLORS.map((c) => [c.hex.toUpperCase(), c]),
 );
 
-function parseHexRgb(hex: string): [number, number, number] | null {
+function parseHexRgb(hex: string): Rgb | null {
   const clean = hex.trim().replace(/^#/, '');
   if (!/^[0-9a-fA-F]{6}$/.test(clean)) return null;
   return [
@@ -325,11 +342,29 @@ function relativeLuminance(r: number, g: number, b: number): number {
   return 0.2126 * srgb[0] + 0.7152 * srgb[1] + 0.0722 * srgb[2];
 }
 
-function mixRgb(
-  a: [number, number, number],
-  b: [number, number, number],
-  t: number,
-): [number, number, number] {
+function contrastRatioRgb(a: Rgb, b: Rgb): number {
+  const la = relativeLuminance(a[0], a[1], a[2]);
+  const lb = relativeLuminance(b[0], b[1], b[2]);
+  return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05);
+}
+
+/** Computes WCAG contrast ratio between two `#RRGGBB` hex colors. */
+export function contrastRatio(hexA: string, hexB: string): number {
+  const a = parseHexRgb(hexA) ?? [0, 0, 0];
+  const b = parseHexRgb(hexB) ?? [255, 255, 255];
+  return contrastRatioRgb(a, b);
+}
+
+/** Picks light or dark foreground text color with highest WCAG contrast against `bgHex`. */
+export function getContrastForeground(
+  bgHex: string,
+  lightHex = '#FFFFFF',
+  darkHex = '#111111',
+): string {
+  return contrastRatio(bgHex, lightHex) >= contrastRatio(bgHex, darkHex) ? lightHex : darkHex;
+}
+
+function mixRgb(a: Rgb, b: Rgb, t: number): Rgb {
   return [
     a[0] + (b[0] - a[0]) * t,
     a[1] + (b[1] - a[1]) * t,
@@ -337,58 +372,205 @@ function mixRgb(
   ];
 }
 
-export function getGoogleColorById(colorId: string | null | undefined): GoogleCalendarColor | null {
-  if (!colorId) return null;
-  return COLOR_BY_ID.get(colorId) ?? null;
+function mixUntilContrast(base: Rgb, target: Rgb, against: Rgb, minRatio: number): Rgb {
+  if (contrastRatioRgb(base, against) >= minRatio) return base;
+  let lo = 0;
+  let hi = 1;
+  for (let i = 0; i < 14; i++) {
+    const mid = (lo + hi) / 2;
+    if (contrastRatioRgb(mixRgb(base, target, mid), against) >= minRatio) {
+      hi = mid;
+    } else {
+      lo = mid;
+    }
+  }
+  return mixRgb(base, target, hi);
 }
 
-/**
- * Resolves WCAG AA color tokens for any Google colorId or arbitrary calendar hex.
- */
-export function resolveEventPalette(
-  colorId: string | null | undefined,
-  fallbackHex: string | null | undefined,
-  isDark: boolean,
-): GoogleColorTokens {
-  const byId = colorId ? COLOR_BY_ID.get(colorId) : undefined;
-  if (byId) return isDark ? byId.dark : byId.light;
-
-  const normalized = (fallbackHex ?? '#1A73E8').trim().toUpperCase();
-  const byHex = COLOR_BY_HEX.get(normalized);
-  if (byHex) return isDark ? byHex.dark : byHex.light;
-
-  const rgb = parseHexRgb(normalized) ?? [26, 115, 232];
+function buildAccessibleTokens(rgb: Rgb, isDark: boolean): GoogleColorTokens {
+  const white: Rgb = [255, 255, 255];
+  const black: Rgb = [0, 0, 0];
   const lum = relativeLuminance(rgb[0], rgb[1], rgb[2]);
 
   if (isDark) {
-    const bgRgb = mixRgb([30, 31, 32], rgb, 0.26);
-    const borderRgb = mixRgb(rgb, [255, 255, 255], 0.15);
-    const textRgb = mixRgb(rgb, [255, 255, 255], 0.78);
-    const mutedRgb = mixRgb(rgb, [255, 255, 255], 0.62);
-    const solidRgb = lum < 0.2 ? mixRgb(rgb, [255, 255, 255], 0.25) : rgb;
-    const solidLum = relativeLuminance(solidRgb[0], solidRgb[1], solidRgb[2]);
+    const bgRgb = mixRgb([30, 31, 32], rgb, 0.24);
+    const borderRgb = mixUntilContrast(mixRgb(rgb, white, 0.16), white, [30, 31, 32], 2.2);
+    const textRgb = mixUntilContrast(mixRgb(rgb, white, 0.65), white, bgRgb, 7.0);
+    const mutedRgb = mixUntilContrast(mixRgb(rgb, white, 0.5), white, bgRgb, 4.8);
+    let solidRgb = lum < 0.14 ? mixRgb(rgb, white, 0.25) : rgb;
+    const darkFg: Rgb = [20, 20, 20];
+    const whiteContrast = contrastRatioRgb(solidRgb, white);
+    const darkContrast = contrastRatioRgb(solidRgb, darkFg);
+    const useDarkFg = darkContrast >= whiteContrast;
+    if (Math.max(whiteContrast, darkContrast) < 4.6) {
+      solidRgb = useDarkFg
+        ? mixUntilContrast(solidRgb, white, darkFg, 4.6)
+        : mixUntilContrast(solidRgb, black, white, 4.6);
+    }
     return {
       bg: rgbToHex(...bgRgb),
       text: rgbToHex(...textRgb),
       mutedText: rgbToHex(...mutedRgb),
       border: rgbToHex(...borderRgb),
       solidBg: rgbToHex(...solidRgb),
-      solidText: solidLum > 0.38 ? '#111111' : '#FFFFFF',
+      solidText: useDarkFg ? '#141414' : '#FFFFFF',
     };
   }
 
-  const bgRgb = mixRgb([255, 255, 255], rgb, 0.14);
-  const borderRgb = mixRgb([255, 255, 255], rgb, 0.52);
-  const textRgb = mixRgb(rgb, [0, 0, 0], 0.56);
-  const mutedRgb = mixRgb(rgb, [0, 0, 0], 0.42);
-  const solidRgb = lum > 0.45 ? mixRgb(rgb, [0, 0, 0], 0.22) : rgb;
-  const solidLum = relativeLuminance(solidRgb[0], solidRgb[1], solidRgb[2]);
+  const bgRgb = mixRgb(white, rgb, 0.16);
+  const rawBorderRgb = mixRgb(white, rgb, 0.52);
+  const borderRgb =
+    contrastRatioRgb(rawBorderRgb, white) < 1.8
+      ? mixUntilContrast(rawBorderRgb, black, white, 1.8)
+      : rawBorderRgb;
+  const textRgb = mixUntilContrast(mixRgb(rgb, black, 0.48), black, bgRgb, 7.0);
+  const mutedRgb = mixUntilContrast(mixRgb(rgb, black, 0.36), black, bgRgb, 4.8);
+
+  let solidRgb = lum > 0.42 ? mixRgb(rgb, black, 0.24) : rgb;
+  const darkFg: Rgb = [31, 31, 31];
+  const whiteContrast = contrastRatioRgb(solidRgb, white);
+  const darkContrast = contrastRatioRgb(solidRgb, darkFg);
+  const useDarkFg = darkContrast >= whiteContrast;
+  if (Math.max(whiteContrast, darkContrast) < 4.6) {
+    solidRgb = useDarkFg
+      ? mixUntilContrast(solidRgb, white, darkFg, 4.6)
+      : mixUntilContrast(solidRgb, black, white, 4.6);
+  }
+
   return {
     bg: rgbToHex(...bgRgb),
     text: rgbToHex(...textRgb),
     mutedText: rgbToHex(...mutedRgb),
     border: rgbToHex(...borderRgb),
     solidBg: rgbToHex(...solidRgb),
-    solidText: solidLum > 0.38 ? '#1F1F1F' : '#FFFFFF',
+    solidText: useDarkFg ? '#1F1F1F' : '#FFFFFF',
   };
+}
+
+function makeCalendarColor(
+  id: string,
+  key: GoogleColorKey,
+  nameEn: string,
+  nameId: string,
+  hex: string,
+): GoogleCalendarColor {
+  const rgb = parseHexRgb(hex) ?? [73, 134, 231];
+  return {
+    id,
+    key,
+    nameId,
+    nameEn,
+    hex: hex.toUpperCase(),
+    light: buildAccessibleTokens(rgb, false),
+    dark: buildAccessibleTokens(rgb, true),
+  };
+}
+
+/**
+ * Official 24 Google Calendar `calendarList` colors (IDs "1".."24") with
+ * WCAG AA accessible Light & Dark foreground/surface tokens.
+ */
+export const GOOGLE_CALENDAR_COLORS: readonly GoogleCalendarColor[] = [
+  makeCalendarColor('1', 'cocoa', 'Cocoa', 'Kakao', '#AC725E'),
+  makeCalendarColor('2', 'flamingo', 'Flamingo', 'Flamingo', '#D06B64'),
+  makeCalendarColor('3', 'tomato', 'Tomato', 'Tomat', '#F83A22'),
+  makeCalendarColor('4', 'tangerine', 'Tangerine', 'Mandarin', '#FA573C'),
+  makeCalendarColor('5', 'pumpkin', 'Pumpkin', 'Labu', '#FF7537'),
+  makeCalendarColor('6', 'mango', 'Mango', 'Mangga', '#FFAD46'),
+  makeCalendarColor('7', 'eucalyptus', 'Eucalyptus', 'Eukaliptus', '#42D692'),
+  makeCalendarColor('8', 'basil', 'Basil', 'Kemangi', '#16A765'),
+  makeCalendarColor('9', 'pistachio', 'Pistachio', 'Pistasio', '#7BD148'),
+  makeCalendarColor('10', 'avocado', 'Avocado', 'Alpukat', '#B3DC6C'),
+  makeCalendarColor('11', 'citron', 'Citron', 'Sitrun', '#FBE983'),
+  makeCalendarColor('12', 'banana', 'Banana', 'Pisang', '#FAD165'),
+  makeCalendarColor('13', 'sage', 'Sage', 'Sage', '#92E1C0'),
+  makeCalendarColor('14', 'peacock', 'Peacock', 'Merak', '#9FE1E7'),
+  makeCalendarColor('15', 'cobalt', 'Cobalt', 'Kobalt', '#9FC6E7'),
+  makeCalendarColor('16', 'blueberry', 'Blueberry', 'Bluberi', '#4986E7'),
+  makeCalendarColor('17', 'lavender', 'Lavender', 'Lavender', '#9A9CFF'),
+  makeCalendarColor('18', 'wisteria', 'Wisteria', 'Wisteria', '#B99AFF'),
+  makeCalendarColor('19', 'graphite', 'Graphite', 'Grafit', '#C2C2C2'),
+  makeCalendarColor('20', 'birch', 'Birch', 'Birch', '#CABDBF'),
+  makeCalendarColor('21', 'radicchio', 'Radicchio', 'Radikio', '#CCA6AC'),
+  makeCalendarColor('22', 'cherryBlossom', 'Cherry Blossom', 'Sakura', '#F691B2'),
+  makeCalendarColor('23', 'grape', 'Grape', 'Anggur', '#CD74E6'),
+  makeCalendarColor('24', 'amethyst', 'Amethyst', 'Kecubung', '#A47AE2'),
+] as const;
+
+const CALENDAR_COLOR_BY_ID = new Map<string, GoogleCalendarColor>(
+  GOOGLE_CALENDAR_COLORS.map((c) => [c.id, c]),
+);
+
+const CALENDAR_COLOR_BY_HEX = new Map<string, GoogleCalendarColor>(
+  GOOGLE_CALENDAR_COLORS.map((c) => [c.hex.toUpperCase(), c]),
+);
+
+export function getGoogleColorById(colorId: string | null | undefined): GoogleCalendarColor | null {
+  if (!colorId) return null;
+  return EVENT_COLOR_BY_ID.get(colorId) ?? null;
+}
+
+export function getGoogleCalendarColorById(
+  colorId: string | null | undefined,
+): GoogleCalendarColor | null {
+  if (!colorId) return null;
+  return CALENDAR_COLOR_BY_ID.get(colorId) ?? null;
+}
+
+function resolvePaletteFromMaps(
+  colorId: string | null | undefined,
+  fallbackHex: string | null | undefined,
+  isDark: boolean,
+  byIdMap: Map<string, GoogleCalendarColor>,
+  byHexMap: Map<string, GoogleCalendarColor>,
+  defaultHex: string,
+  defaultRgb: Rgb,
+): GoogleColorTokens {
+  const byId = colorId ? byIdMap.get(colorId) : undefined;
+  if (byId) return isDark ? byId.dark : byId.light;
+
+  const normalized = (fallbackHex ?? defaultHex).trim().toUpperCase();
+  const byHex = byHexMap.get(normalized);
+  if (byHex) return isDark ? byHex.dark : byHex.light;
+
+  const rgb = parseHexRgb(normalized) ?? defaultRgb;
+  return buildAccessibleTokens(rgb, isDark);
+}
+
+/**
+ * Resolves WCAG AA color tokens for any Google event colorId ("1".."11") or arbitrary event hex.
+ */
+export function resolveEventPalette(
+  colorId: string | null | undefined,
+  fallbackHex: string | null | undefined,
+  isDark: boolean,
+): GoogleColorTokens {
+  return resolvePaletteFromMaps(
+    colorId,
+    fallbackHex,
+    isDark,
+    EVENT_COLOR_BY_ID,
+    EVENT_COLOR_BY_HEX,
+    '#1A73E8',
+    [26, 115, 232],
+  );
+}
+
+/**
+ * Resolves WCAG AA color tokens for any Google calendar colorId ("1".."24") or arbitrary calendar hex.
+ */
+export function resolveCalendarPalette(
+  colorId: string | null | undefined,
+  fallbackHex: string | null | undefined,
+  isDark: boolean,
+): GoogleColorTokens {
+  return resolvePaletteFromMaps(
+    colorId,
+    fallbackHex,
+    isDark,
+    CALENDAR_COLOR_BY_ID,
+    CALENDAR_COLOR_BY_HEX,
+    '#4986E7',
+    [73, 134, 231],
+  );
 }

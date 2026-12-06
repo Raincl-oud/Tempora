@@ -50,7 +50,12 @@
     X,
   } from 'lucide-svelte';
   import { appStore } from '../lib/stores/app.svelte';
-  import { GOOGLE_EVENT_COLORS, getGoogleColorById, resolveEventPalette } from '../lib/colors';
+  import {
+    GOOGLE_EVENT_COLORS,
+    getGoogleColorById,
+    resolveCalendarPalette,
+    resolveEventPalette,
+  } from '../lib/colors';
   import {
     addDaysYmd,
     fmt,
@@ -309,9 +314,9 @@
 
   const selectedCalendarHex = $derived(
     selectedCalendar
-      ? resolveEventPalette(selectedCalendar.colorId, selectedCalendar.backgroundColor, appStore.isDark)
+      ? resolveCalendarPalette(selectedCalendar.colorId, selectedCalendar.backgroundColor, appStore.isDark)
           .solidBg
-      : '#1A73E8',
+      : '#4986E7',
   );
 
   const activeColorHex = $derived(
@@ -423,7 +428,7 @@
     appStore.calendars.map((c) => ({
       value: c.id,
       label: c.summary,
-      dotColor: resolveEventPalette(c.colorId, c.backgroundColor, appStore.isDark).solidBg,
+      dotColor: resolveCalendarPalette(c.colorId, c.backgroundColor, appStore.isDark).solidBg,
     })),
   );
 

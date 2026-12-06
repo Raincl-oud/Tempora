@@ -2,6 +2,7 @@
   import { onMount, tick } from 'svelte';
   import { AlertTriangle, Sparkles, X } from 'lucide-svelte';
   import { appStore } from '../lib/stores/app.svelte';
+  import { resolveCalendarPalette } from '../lib/colors';
   import { i18n } from '../lib/i18n.svelte';
   import { createHorizontalSwipeController } from '../lib/swipe';
   import TopBar from '../components/TopBar.svelte';
@@ -16,6 +17,9 @@
     type EventEditorDraft,
   } from '../components/EventQuickCreatePopover.svelte';
   import EventEditorModal from '../components/EventEditorModal.svelte';
+  import CalendarContextMenu from '../components/CalendarContextMenu.svelte';
+  import CalendarDeleteDialog from '../components/CalendarDeleteDialog.svelte';
+  import CalendarFormModal from '../components/CalendarFormModal.svelte';
   import CalendarReminderModal from '../components/CalendarReminderModal.svelte';
   import TasksSidebar from '../components/TasksSidebar.svelte';
   import SettingsDrawer from '../components/SettingsDrawer.svelte';
@@ -70,6 +74,12 @@
   let editorDraft = $state<EventEditorDraft | null>(null);
 
   let calendarRemModal = $state<CalendarRecord | null>(null);
+  let calContextMenu = $state<{ calendar: CalendarRecord; x: number; y: number } | null>(null);
+  let calFormModal = $state<{ open: boolean; existing: CalendarRecord | null }>({
+    open: false,
+    existing: null,
+  });
+  let calDeleteDialog = $state<CalendarRecord | null>(null);
   let settingsOpen = $state(false);
   let oauthWizardOpen = $state(false);
 
@@ -128,6 +138,41 @@
     if (pendingReschedule) {
       const next = syncRemappedEvent(pendingReschedule.ev);
       if (next) pendingReschedule = { ...pendingReschedule, ev: next };
+    }
+  });
+
+  function syncRemappedCalendar(cur: CalendarRecord): CalendarRecord | null {
+    const resolvedId = appStore.resolveCalendarId(cur.id);
+    const fresh =
+      appStore.calendars.find((c) => c.id === cur.id) ??
+      appStore.calendars.find((c) => c.id === resolvedId);
+    if (fresh) {
+      return fresh === cur ? null : fresh;
+    }
+    if (resolvedId !== cur.id) {
+      return { ...cur, id: resolvedId };
+    }
+    return null;
+  }
+
+  $effect(() => {
+    void appStore.remapRevision;
+    void appStore.calendars;
+    if (calendarRemModal) {
+      const next = syncRemappedCalendar(calendarRemModal);
+      if (next) calendarRemModal = next;
+    }
+    if (calContextMenu) {
+      const next = syncRemappedCalendar(calContextMenu.calendar);
+      if (next) calContextMenu = { ...calContextMenu, calendar: next };
+    }
+    if (calFormModal.open && calFormModal.existing) {
+      const next = syncRemappedCalendar(calFormModal.existing);
+      if (next) calFormModal = { ...calFormModal, existing: next };
+    }
+    if (calDeleteDialog) {
+      const next = syncRemappedCalendar(calDeleteDialog);
+      if (next) calDeleteDialog = next;
     }
   });
 
@@ -218,8 +263,20 @@
 
       if (e.key === 'Escape') {
         if (e.defaultPrevented) return;
+        if (calContextMenu) {
+          calContextMenu = null;
+          return;
+        }
         if (contextMenu) {
           contextMenu = null;
+          return;
+        }
+        if (calDeleteDialog) {
+          calDeleteDialog = null;
+          return;
+        }
+        if (calFormModal.open) {
+          calFormModal = { open: false, existing: null };
           return;
         }
         if (pendingDeleteEvent) {
@@ -270,7 +327,16 @@
         target?.tagName === 'SELECT' ||
         target?.isContentEditable;
       if (inEditable || e.ctrlKey || e.metaKey || e.altKey) return;
-      if (editorOpen || quickCreate || oauthWizardOpen || calendarRemModal) return;
+      if (
+        editorOpen ||
+        quickCreate ||
+        oauthWizardOpen ||
+        calendarRemModal ||
+        calFormModal.open ||
+        calDeleteDialog
+      ) {
+        return;
+      }
 
       const key = e.key.toLowerCase();
       if (key === 'c') {
@@ -390,6 +456,9 @@
         settingsOpen ||
         oauthWizardOpen ||
         calendarRemModal ||
+        calFormModal.open ||
+        calDeleteDialog ||
+        calContextMenu ||
         contextMenu ||
         pendingDeleteEvent ||
         pendingReschedule ||
@@ -588,10 +657,11 @@
       s = base;
       e = new Date(base.getTime() + 3600_000);
     }
-    const colorHex =
-      appStore.primaryCalendar?.backgroundColor ??
-      appStore.calendars[0]?.backgroundColor ??
-      '#1A73E8';
+    const targetCal = appStore.primaryCalendar ?? appStore.calendars[0];
+    const colorHex = targetCal
+      ? resolveCalendarPalette(targetCal.colorId, targetCal.backgroundColor, appStore.isDark)
+          .solidBg
+      : '#4986E7';
     quickCreate = {
       start: s,
       end: e,
@@ -827,8 +897,19 @@
           selectedEventKey={activeEventKey}
           onCreateEvent={() => openCreateModal()}
           onSelectEvent={(ev, rect) => void openPreview(ev, rect)}
-          onContextEvent={(ev, x, y) => (contextMenu = { event: ev, x, y })}
-          onOpenCalendarReminders={(cal) => (calendarRemModal = cal)}
+          onContextEvent={(ev, x, y) => {
+            calContextMenu = null;
+            contextMenu = { event: ev, x, y };
+          }}
+          onCreateCalendar={() => {
+            calContextMenu = null;
+            contextMenu = null;
+            calFormModal = { open: true, existing: null };
+          }}
+          onOpenCalendarMenu={(cal, x, y) => {
+            contextMenu = null;
+            calContextMenu = { calendar: cal, x, y };
+          }}
         />
       </div>
     </div>
@@ -888,11 +969,17 @@
       </div>
     </main>
 
-    {#if appStore.settings.rightSidebarOpen}
-      <TasksSidebar
-        onClose={() => void appStore.updateSettings({ rightSidebarOpen: false })}
-      />
-    {/if}
+    <div
+      class="gm3-right-sidebar-wrap"
+      data-open={appStore.settings.rightSidebarOpen ? 'true' : 'false'}
+      inert={!appStore.settings.rightSidebarOpen}
+    >
+      <div class="gm3-right-sidebar-inner">
+        <TasksSidebar
+          onClose={() => void appStore.updateSettings({ rightSidebarOpen: false })}
+        />
+      </div>
+    </div>
   </div>
 
   <!-- Floating Event Preview (#7) -->
@@ -931,6 +1018,19 @@
         editorDraft = draft;
         editorOpen = true;
       }}
+    />
+  {/if}
+
+  <!-- Right-Click / More-Menu Calendar Context Menu -->
+  {#if calContextMenu}
+    <CalendarContextMenu
+      calendar={calContextMenu.calendar}
+      x={calContextMenu.x}
+      y={calContextMenu.y}
+      onClose={() => (calContextMenu = null)}
+      onEdit={(cal) => (calFormModal = { open: true, existing: cal })}
+      onReminders={(cal) => (calendarRemModal = cal)}
+      onDelete={(cal) => (calDeleteDialog = cal)}
     />
   {/if}
 
@@ -995,6 +1095,20 @@
     <CalendarReminderModal
       calendar={calendarRemModal}
       onClose={() => (calendarRemModal = null)}
+    />
+  {/if}
+
+  {#if calFormModal.open}
+    <CalendarFormModal
+      existing={calFormModal.existing}
+      onClose={() => (calFormModal = { open: false, existing: null })}
+    />
+  {/if}
+
+  {#if calDeleteDialog}
+    <CalendarDeleteDialog
+      calendar={calDeleteDialog}
+      onClose={() => (calDeleteDialog = null)}
     />
   {/if}
 

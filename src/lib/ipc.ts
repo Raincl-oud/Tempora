@@ -5,6 +5,7 @@ import type {
   AppSettings,
   BootstrapStateDto,
   CalendarRecord,
+  CreateCalendarInput,
   CreateEventInput,
   CreateTaskInput,
   DataChangedPayload,
@@ -63,8 +64,14 @@ export const ipc = {
     scope?: EditScope;
   }) => invoke<EventInstance>('rsvp_event', params),
 
+  createCalendar: (input: CreateCalendarInput) =>
+    invoke<CalendarRecord>('create_calendar', { input }),
+
   updateCalendar: (input: UpdateCalendarInput) =>
     invoke<CalendarRecord>('update_calendar', { input }),
+
+  deleteCalendar: (params: { calendarId: string }) =>
+    invoke<void>('delete_calendar', params),
 
   listTaskLists: () => invoke<TaskListRecord[]>('list_task_lists'),
 

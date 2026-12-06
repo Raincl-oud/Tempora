@@ -1,7 +1,7 @@
 @import "tailwindcss";
 
 /* ==========================================================================
-   GCalender Design System — Google Calendar Material 3 (GM3) + Operate Mode
+   Tempora Design System — Google Calendar Material 3 (GM3) + Operate Mode
    Motion Grammar: Emil Kowalski (GPU-only, zero scale(0), no transition:all)
    ========================================================================== */
 
@@ -272,6 +272,7 @@ select {
 .gm3-pressable {
   transition:
     transform var(--dur-press) var(--ease-out),
+    opacity var(--dur-press) ease,
     background-color var(--dur-press) ease,
     border-color var(--dur-press) ease,
     color var(--dur-press) ease;
@@ -417,7 +418,7 @@ select {
 
 /* Left Sidebar Slide / Collapse */
 .gm3-left-sidebar-wrap {
-  width: 256px;
+  width: 224px;
   overflow: hidden;
   flex-shrink: 0;
   opacity: 1;
@@ -433,7 +434,7 @@ select {
 }
 
 .gm3-left-sidebar-inner {
-  width: 256px;
+  width: 224px;
   height: 100%;
   transform: translateX(0);
   transition: transform var(--dur-drawer) var(--ease-drawer);
@@ -443,8 +444,52 @@ select {
   transform: translateX(-20px);
 }
 
+:root[data-motion="minimal"] .gm3-left-sidebar-wrap {
+  transition: opacity var(--dur-drawer) var(--ease-out);
+}
+
+:root[data-motion="minimal"] .gm3-left-sidebar-inner,
 :root[data-motion="minimal"] .gm3-left-sidebar-wrap[data-open="false"] .gm3-left-sidebar-inner {
   transform: translateX(0);
+  transition: none;
+}
+
+/* Right Sidebar (Tasks) Slide / Collapse */
+.gm3-right-sidebar-wrap {
+  width: 264px;
+  overflow: hidden;
+  flex-shrink: 0;
+  opacity: 1;
+  transition:
+    width var(--dur-drawer) var(--ease-drawer),
+    opacity var(--dur-drawer) var(--ease-out);
+}
+
+.gm3-right-sidebar-wrap[data-open="false"] {
+  width: 0;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.gm3-right-sidebar-inner {
+  width: 264px;
+  height: 100%;
+  transform: translateX(0);
+  transition: transform var(--dur-drawer) var(--ease-drawer);
+}
+
+.gm3-right-sidebar-wrap[data-open="false"] .gm3-right-sidebar-inner {
+  transform: translateX(20px);
+}
+
+:root[data-motion="minimal"] .gm3-right-sidebar-wrap {
+  transition: opacity var(--dur-drawer) var(--ease-out);
+}
+
+:root[data-motion="minimal"] .gm3-right-sidebar-inner,
+:root[data-motion="minimal"] .gm3-right-sidebar-wrap[data-open="false"] .gm3-right-sidebar-inner {
+  transform: translateX(0);
+  transition: none;
 }
 
 /* Date Navigation Slide Transition */
@@ -513,7 +558,7 @@ select {
 }
 
 .gm3-context-menu {
-  transform-origin: top left;
+  transform-origin: var(--transform-origin, top left);
   opacity: 1;
   transform: scale(1);
   transition:
@@ -542,10 +587,19 @@ select {
   :root:not([data-motion-explicit="true"]):not([data-motion="off"]) .gm3-popover-surface,
   :root:not([data-motion-explicit="true"]):not([data-motion="off"]) .gm3-toast-surface,
   :root:not([data-motion-explicit="true"]):not([data-motion="off"]) .gm3-left-sidebar-inner,
+  :root:not([data-motion-explicit="true"]):not([data-motion="off"]) .gm3-right-sidebar-inner,
   :root:not([data-motion-explicit="true"]):not([data-motion="off"]) .gm3-context-menu,
   :root:not([data-motion-explicit="true"]):not([data-motion="off"]) .ag-dropdown-panel,
   :root:not([data-motion-explicit="true"]):not([data-motion="off"]) .gm3-collapse-panel {
     transform: none !important;
+  }
+  :root:not([data-motion-explicit="true"]):not([data-motion="off"]) .gm3-left-sidebar-wrap,
+  :root:not([data-motion-explicit="true"]):not([data-motion="off"]) .gm3-right-sidebar-wrap {
+    transition: opacity var(--dur-drawer) var(--ease-out);
+  }
+  :root:not([data-motion-explicit="true"]):not([data-motion="off"]) .gm3-left-sidebar-inner,
+  :root:not([data-motion-explicit="true"]):not([data-motion="off"]) .gm3-right-sidebar-inner {
+    transition: none;
   }
   :root:not([data-motion-explicit="true"]):not([data-motion="off"]) .gm3-floating-preview,
   :root:not([data-motion-explicit="true"]):not([data-motion="off"]) .ag-dropdown-panel,

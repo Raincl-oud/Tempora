@@ -5,6 +5,7 @@ import type {
   AppSettings,
   CalendarRecord,
   CalendarView,
+  CreateCalendarInput,
   CreateEventInput,
   CreateTaskInput,
   EditScope,
@@ -259,10 +260,15 @@ class CalendarAppStore {
   private toastCloseTimer: ReturnType<typeof setTimeout> | null = null;
   private toastSeq = 0;
   private eventsQuerySeq = 0;
+  private calendarIdRemaps = new Map<string, string>();
   private eventIdRemaps = new Map<string, string>();
   private taskIdRemaps = new Map<string, string>();
   remapRevision = $state(0);
   private unlisteners: (() => void)[] = [];
+
+  resolveCalendarId(id: string): string {
+    return resolveRemappedId(this.calendarIdRemaps, id);
+  }
 
   resolveEventId(id: string): string {
     return resolveRemappedId(this.eventIdRemaps, id);
@@ -413,7 +419,30 @@ class CalendarAppStore {
 
     const un7 = await tauriEvents.onEntityRemapped(({ entityType, oldId, newId }) => {
       if (!oldId || !newId || oldId === newId) return;
-      if (entityType === 'event') {
+      if (entityType === 'calendar') {
+        this.calendarIdRemaps.set(oldId, newId);
+        const remappedCals: CalendarRecord[] = [];
+        const seenCalIds = new Set<string>();
+        for (const c of this.calendars) {
+          const resolvedCalId = c.id === oldId ? newId : this.resolveCalendarId(c.id);
+          if (seenCalIds.has(resolvedCalId)) continue;
+          seenCalIds.add(resolvedCalId);
+          remappedCals.push(
+            resolvedCalId !== c.id
+              ? { ...c, id: resolvedCalId, provenance: 'google' }
+              : c,
+          );
+        }
+        this.calendars = remappedCals;
+        const patchEventCalendar = (list: EventInstance[]): EventInstance[] =>
+          list.map((ev) => {
+            const nextCalId =
+              ev.calendarId === oldId ? newId : this.resolveCalendarId(ev.calendarId);
+            return nextCalId !== ev.calendarId ? { ...ev, calendarId: nextCalId } : ev;
+          });
+        this.events = patchEventCalendar(this.events);
+        this.upNextEvents = patchEventCalendar(this.upNextEvents);
+      } else if (entityType === 'event') {
         this.eventIdRemaps.set(oldId, newId);
         const patchEventList = (list: EventInstance[]): EventInstance[] =>
           list.map((ev) => {
@@ -553,8 +582,9 @@ class CalendarAppStore {
       return;
     }
     const now = new Date();
-    const start = new Date(now.getTime() - 4 * 3600_000);
-    const end = addDaysLocal(new Date(now.getFullYear(), now.getMonth(), now.getDate()), 3);
+    const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0);
+    const start = addDaysLocal(todayStart, -1);
+    const end = addDaysLocal(todayStart, 4);
     try {
       this.upNextEvents = await ipc.queryEventInstances({
         rangeStart: toUtcRfc3339(start),
@@ -681,21 +711,72 @@ class CalendarAppStore {
     }
   }
 
-  async updateCalendar(input: UpdateCalendarInput): Promise<void> {
-    if (!isTauriRuntime()) return;
+  async createCalendar(input: CreateCalendarInput): Promise<CalendarRecord | null> {
+    if (!isTauriRuntime()) return null;
     try {
-      const updated = await ipc.updateCalendar(input);
-      this.calendars = this.calendars.map((c) => (c.id === updated.id ? updated : c));
-      await Promise.all([this.refreshEvents(), this.refreshUpNext()]);
+      const created = await ipc.createCalendar(input);
+      if (this.calendars.some((c) => c.id === created.id)) {
+        this.calendars = this.calendars.map((c) => (c.id === created.id ? created : c));
+      } else {
+        this.calendars = [...this.calendars, created];
+      }
+      return created;
     } catch (err) {
       this.errorBanner = extractErrorMessage(err, i18n.dict.errors.saveFailed);
+      return null;
+    }
+  }
+
+  async updateCalendar(input: UpdateCalendarInput): Promise<CalendarRecord | null> {
+    if (!isTauriRuntime()) return null;
+    try {
+      const resolvedCalendarId = this.resolveCalendarId(input.calendarId);
+      const updated = await ipc.updateCalendar({
+        ...input,
+        calendarId: resolvedCalendarId,
+      });
+      this.calendars = this.calendars.map((c) =>
+        c.id === updated.id || c.id === input.calendarId || c.id === resolvedCalendarId
+          ? updated
+          : c,
+      );
+      await Promise.all([this.refreshEvents(), this.refreshUpNext()]);
+      return updated;
+    } catch (err) {
+      this.errorBanner = extractErrorMessage(err, i18n.dict.errors.saveFailed);
+      return null;
+    }
+  }
+
+  async deleteCalendar(calendarId: string): Promise<boolean> {
+    if (!isTauriRuntime()) return false;
+    try {
+      const resolvedCalendarId = this.resolveCalendarId(calendarId);
+      await ipc.deleteCalendar({ calendarId: resolvedCalendarId });
+      this.calendars = this.calendars.filter(
+        (c) => c.id !== calendarId && c.id !== resolvedCalendarId,
+      );
+      this.events = this.events.filter(
+        (ev) => ev.calendarId !== calendarId && ev.calendarId !== resolvedCalendarId,
+      );
+      this.upNextEvents = this.upNextEvents.filter(
+        (ev) => ev.calendarId !== calendarId && ev.calendarId !== resolvedCalendarId,
+      );
+      await Promise.all([this.refreshEvents(), this.refreshUpNext()]);
+      return true;
+    } catch (err) {
+      this.errorBanner = extractErrorMessage(err, i18n.dict.errors.saveFailed);
+      return false;
     }
   }
 
   async createEvent(input: CreateEventInput): Promise<EventInstance | null> {
     if (!isTauriRuntime()) return null;
     try {
-      const created = await ipc.createEvent(input);
+      const created = await ipc.createEvent({
+        ...input,
+        calendarId: this.resolveCalendarId(input.calendarId),
+      });
       await Promise.all([this.refreshEvents(), this.refreshUpNext()]);
       return created;
     } catch (err) {
@@ -710,6 +791,7 @@ class CalendarAppStore {
       const updated = await ipc.updateEvent({
         ...input,
         eventId: this.resolveEventId(input.eventId),
+        calendarId: input.calendarId ? this.resolveCalendarId(input.calendarId) : undefined,
       });
       await Promise.all([this.refreshEvents(), this.refreshUpNext()]);
       return updated;

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { Bell, Check, ChevronLeft, ChevronRight, Clock, Plus, Video } from 'lucide-svelte';
+  import { Check, ChevronLeft, ChevronRight, Clock, MoreVertical, Plus, Video } from 'lucide-svelte';
   import { appStore } from '../lib/stores/app.svelte';
   import {
     fmt,
@@ -11,7 +11,7 @@
     isSameLocalDay,
   } from '../lib/i18n.svelte';
   import { ipc } from '../lib/ipc';
-  import { resolveEventPalette } from '../lib/colors';
+  import { resolveCalendarPalette, resolveEventPalette } from '../lib/colors';
   import type { CalendarRecord, EventInstance } from '../lib/types';
 
   interface Props {
@@ -19,7 +19,8 @@
     onCreateEvent: () => void;
     onSelectEvent: (ev: EventInstance, anchorRect?: DOMRect) => void;
     onContextEvent?: (ev: EventInstance, x: number, y: number) => void;
-    onOpenCalendarReminders: (cal: CalendarRecord) => void;
+    onCreateCalendar: () => void;
+    onOpenCalendarMenu: (cal: CalendarRecord, x: number, y: number) => void;
   }
 
   let {
@@ -27,7 +28,8 @@
     onCreateEvent,
     onSelectEvent,
     onContextEvent,
-    onOpenCalendarReminders,
+    onCreateCalendar,
+    onOpenCalendarMenu,
   }: Props = $props();
 
   const d = $derived(i18n.dict);
@@ -110,7 +112,7 @@
 </script>
 
 <aside
-  class="flex h-full w-64 shrink-0 flex-col gap-5 overflow-y-auto border-r px-3.5 py-4 select-none"
+  class="flex h-full w-full flex-col gap-3 overflow-y-auto border-r px-3 py-3 select-none"
   style="background-color: var(--bg-surface); border-color: var(--border-subtle);"
 >
   <!-- Primary Create FAB Pill -->
@@ -129,7 +131,7 @@
 
   <!-- Mini-Calendar Month Picker -->
   <section aria-label="Mini calendar">
-    <div class="mb-2 flex items-center justify-between px-1">
+    <div class="mb-1.5 flex items-center justify-between px-1">
       <span class="text-[13px] font-semibold" style="color: var(--text-primary);">
         {d.months.long[miniMonthAnchor.getMonth()]} {miniMonthAnchor.getFullYear()}
       </span>
@@ -186,8 +188,8 @@
   </section>
 
   <!-- Up Next Countdown Card -->
-  <section class="border-t pt-4" style="border-color: var(--border-grid);">
-    <h2 class="mb-2 px-1 text-[12px] font-semibold" style="color: var(--text-secondary);">
+  <section class="border-t pt-3" style="border-color: var(--border-grid);">
+    <h2 class="mb-1.5 px-1 text-[12px] font-semibold" style="color: var(--text-secondary);">
       {d.sidebar.upNext}
     </h2>
     {#if upNextInfo}
@@ -262,20 +264,37 @@
   </section>
 
   <!-- Sub-Calendars List -->
-  <section class="border-t pt-4" style="border-color: var(--border-grid);">
-    <h2 class="mb-2 px-1 text-[12px] font-semibold" style="color: var(--text-secondary);">
-      {d.sidebar.myCalendars}
-    </h2>
+  <section class="border-t pt-3" style="border-color: var(--border-grid);">
+    <div class="mb-1.5 flex items-center justify-between px-1">
+      <h2 class="text-[12px] font-semibold" style="color: var(--text-secondary);">
+        {d.sidebar.myCalendars}
+      </h2>
+      <button
+        type="button"
+        onclick={onCreateCalendar}
+        title={d.sidebar.addCalendar}
+        aria-label={d.sidebar.addCalendar}
+        class="gm3-pressable gm3-hover-surface flex h-6 w-6 items-center justify-center rounded-full"
+        style="color: var(--text-secondary);"
+      >
+        <Plus size={14} />
+      </button>
+    </div>
     <div class="flex flex-col gap-0.5">
       {#each appStore.calendars as cal (cal.id)}
-        {@const pal = resolveEventPalette(cal.colorId, cal.backgroundColor, appStore.isDark)}
+        {@const pal = resolveCalendarPalette(cal.colorId, cal.backgroundColor, appStore.isDark)}
         <div
-          class="gm3-hover-surface group flex items-center justify-between gap-2 rounded-lg px-1.5 py-1.5"
+          class="gm3-hover-surface group flex items-center justify-between gap-1 rounded-lg px-1.5"
         >
           <button
             type="button"
             onclick={() => toggleCalendar(cal)}
-            class="flex min-w-0 flex-1 items-center gap-2.5 text-left"
+            oncontextmenu={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              onOpenCalendarMenu(cal, e.clientX, e.clientY);
+            }}
+            class="flex min-w-0 flex-1 items-center gap-2.5 py-1.5 text-left"
           >
             <span
               class="flex h-4 w-4 shrink-0 items-center justify-center rounded border"
@@ -305,13 +324,22 @@
 
           <button
             type="button"
-            onclick={() => onOpenCalendarReminders(cal)}
-            title={d.sidebar.calendarRemindersTooltip}
-            aria-label={`${d.sidebar.calendarRemindersTooltip}: ${cal.summary}`}
-            class="gm3-pressable flex h-6 w-6 shrink-0 items-center justify-center rounded-full opacity-60 transition-opacity hover:opacity-100"
+            onclick={(e) => {
+              e.stopPropagation();
+              const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
+              onOpenCalendarMenu(cal, rect.left, rect.bottom + 4);
+            }}
+            oncontextmenu={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              onOpenCalendarMenu(cal, e.clientX, e.clientY);
+            }}
+            title={d.sidebar.calendarMenuTooltip}
+            aria-label={`${d.sidebar.calendarMenuTooltip}: ${cal.summary}`}
+            class="gm3-pressable gm3-hover-surface flex h-6 w-6 shrink-0 items-center justify-center rounded-full opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100"
             style="color: var(--text-secondary);"
           >
-            <Bell size={13} />
+            <MoreVertical size={13} />
           </button>
         </div>
       {/each}

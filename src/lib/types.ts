@@ -253,7 +253,7 @@ export interface DataChangedPayload {
 }
 
 export interface EntityRemappedPayload {
-  entityType: 'event' | 'task';
+  entityType: 'calendar' | 'event' | 'task';
   oldId: string;
   newId: string;
   calendarId?: string | null;
@@ -312,8 +312,22 @@ export interface UpdateEventInput {
   transparency?: EventTransparency;
 }
 
+export interface CreateCalendarInput {
+  summary: string;
+  description?: string;
+  colorId?: string | null;
+  backgroundColor?: string;
+  foregroundColor?: string;
+  timeZone?: string;
+}
+
 export interface UpdateCalendarInput {
   calendarId: string;
+  summary?: string;
+  description?: string;
+  colorId?: string | null;
+  backgroundColor?: string;
+  foregroundColor?: string;
   isSelected?: boolean;
   defaultReminders?: ReminderRule[];
   allDayDefaultReminders?: ReminderRule[];

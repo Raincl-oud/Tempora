@@ -11,7 +11,7 @@
     X,
   } from 'lucide-svelte';
   import { appStore, isTauriRuntime } from '../lib/stores/app.svelte';
-  import { resolveEventPalette } from '../lib/colors';
+  import { resolveCalendarPalette } from '../lib/colors';
   import {
     addDaysYmd,
     i18n,
@@ -65,7 +65,7 @@
     writableCalendars.map((cal) => ({
       value: cal.id,
       label: cal.summary,
-      dotColor: resolveEventPalette(cal.colorId, cal.backgroundColor, appStore.isDark).solidBg,
+      dotColor: resolveCalendarPalette(cal.colorId, cal.backgroundColor, appStore.isDark).solidBg,
     })),
   );
 
@@ -290,7 +290,7 @@
     saving = true;
     try {
       await ipc.createEvent({
-        calendarId: calId,
+        calendarId: appStore.resolveCalendarId(calId),
         summary: title,
         location: location.trim() || undefined,
         startAt: range.startAt,

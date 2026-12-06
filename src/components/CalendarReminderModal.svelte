@@ -3,7 +3,7 @@
   import { Bell, X } from 'lucide-svelte';
   import { i18n } from '../lib/i18n.svelte';
   import { appStore } from '../lib/stores/app.svelte';
-  import { resolveEventPalette } from '../lib/colors';
+  import { resolveCalendarPalette } from '../lib/colors';
   import ReminderEditor from './ReminderEditor.svelte';
   import type { CalendarRecord, ReminderRule } from '../lib/types';
 
@@ -16,7 +16,7 @@
 
   const d = $derived(i18n.dict);
   const pal = $derived(
-    resolveEventPalette(calendar.colorId, calendar.backgroundColor, appStore.isDark),
+    resolveCalendarPalette(calendar.colorId, calendar.backgroundColor, appStore.isDark),
   );
 
   let timedRules = $state<ReminderRule[]>([]);
@@ -35,14 +35,16 @@
   });
 
   async function save() {
+    const targetId = calendar.id;
+    const closeFn = onClose;
     saving = true;
-    await appStore.updateCalendar({
-      calendarId: calendar.id,
+    const updated = await appStore.updateCalendar({
+      calendarId: targetId,
       defaultReminders: timedRules,
       allDayDefaultReminders: allDayRules,
     });
     saving = false;
-    onClose();
+    if (updated) closeFn();
   }
 </script>
 

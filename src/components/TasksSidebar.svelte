@@ -112,7 +112,7 @@
 
 <aside
   aria-label={d.tasks.title}
-  class="flex h-full w-72 shrink-0 flex-col border-l"
+  class="flex h-full w-full flex-col border-l"
   style="background-color: var(--bg-surface); border-color: var(--border-subtle);"
 >
   <!-- Header -->
@@ -157,7 +157,7 @@
           type="text"
           bind:value={newTitle}
           placeholder={d.tasks.addPlaceholder}
-          class="h-8 flex-1 rounded-lg border px-2.5 text-[12px]"
+          class="h-8 min-w-0 flex-1 rounded-lg border px-2.5 text-[12px]"
           style="background-color: var(--bg-elevated); border-color: var(--border-subtle); color: var(--text-primary);"
         />
         <button
@@ -175,7 +175,7 @@
           type="date"
           aria-label={d.tasks.dueDate}
           bind:value={newDueDate}
-          class="tabular-nums h-7 flex-1 rounded-md border px-2 text-[11px]"
+          class="tabular-nums h-7 min-w-0 flex-1 rounded-md border px-2 text-[11px]"
           style="background-color: var(--bg-elevated); border-color: var(--border-grid); color: var(--text-secondary);"
         />
       </div>
@@ -300,7 +300,7 @@
                 type="button"
                 onclick={() => appStore.deleteTask(task.id)}
                 aria-label={d.common.delete}
-                class="flex h-6 w-6 shrink-0 items-center justify-center rounded-full opacity-0 transition-opacity group-hover:opacity-100"
+                class="gm3-pressable gm3-hover-surface flex h-6 w-6 shrink-0 items-center justify-center rounded-full opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100"
                 style="color: var(--text-muted);"
               >
                 <Trash2 size={13} />
@@ -315,8 +315,9 @@
         <div class="mt-3 border-t pt-2" style="border-color: var(--border-grid);">
           <button
             type="button"
+            aria-expanded={showCompleted}
             onclick={() => (showCompleted = !showCompleted)}
-            class="gm3-hover-surface flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-[12px] font-medium"
+            class="gm3-pressable gm3-hover-surface flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-[12px] font-medium"
             style="color: var(--text-secondary);"
           >
             <span>
@@ -326,19 +327,21 @@
             </span>
             <ChevronDown
               size={14}
-              style="transform: rotate({showCompleted ? 180 : 0}deg);"
+              style="color: var(--text-muted); transform: rotate({showCompleted
+                ? 180
+                : 0}deg); transition: transform var(--dur-press) var(--ease-out);"
             />
           </button>
 
           {#if showCompleted}
-            <div class="mt-1 space-y-1">
+            <div class="gm3-collapse-panel mt-1 space-y-1">
               {#each completedTasks as task (task.id)}
                 <div class="gm3-hover-surface group flex items-center gap-2 rounded-xl px-2 py-1.5">
                   <button
                     type="button"
                     onclick={() => appStore.toggleTask(task.id, false)}
                     aria-label={d.tasks.markIncomplete}
-                    class="flex h-4 w-4 shrink-0 items-center justify-center rounded-full"
+                    class="gm3-pressable flex h-4 w-4 shrink-0 items-center justify-center rounded-full"
                     style="background-color: var(--accent); color: var(--on-accent);"
                   >
                     <svg viewBox="0 0 16 16" class="h-3 w-3" fill="none">
@@ -360,7 +363,7 @@
                     type="button"
                     onclick={() => appStore.deleteTask(task.id)}
                     aria-label={d.common.delete}
-                    class="flex h-6 w-6 shrink-0 items-center justify-center rounded-full opacity-0 transition-opacity group-hover:opacity-100"
+                    class="gm3-pressable gm3-hover-surface flex h-6 w-6 shrink-0 items-center justify-center rounded-full opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100"
                     style="color: var(--text-muted);"
                   >
                     <Trash2 size={13} />
