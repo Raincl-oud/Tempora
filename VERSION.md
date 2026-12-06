@@ -1,8 +1,23 @@
 # Version Tracker
 
-Current: **0.31.10**
+Current: **0.37.16**
 
 ## History
+- 2026-12-06 | **0.37.16** (from 0.37.15) | `+0M +0m +1f` | Restrict tray popover reminder Spotlight activation to events starting today
+  - `fix`: Limit reminder-triggered tray popover Spotlight items to events starting today
+- 2026-12-06 | **0.37.15** (from 0.37.10) | `+0M +0m +5f` | Fix tray popover Spotlight/reminder gating and unified day separators, sidebar width gaps, and Week grid alignment
+  - `fix`: Show tray popover Spotlight only for running or reminder-triggered events and gate Join/Go to actions on first reminder
+  - `fix`: Unify Upcoming and All schedule views in tray popover with sticky date separators and deduplicated active events
+  - `fix`: Keep running events in tray popover Spotlight across long durations and concurrent reminders
+  - `fix`: Eliminate black sidebar gap caused by root rem mismatch on LeftSidebar and TasksSidebar and tighten left sidebar spacing
+  - `fix`: Align Week view date header dividers with scrollable time grid using dynamic scrollbar width compensation
+- 2026-12-06 | **0.37.10** (from 0.31.10) | `+0M +6m +0f` | Tempora rebrand, Tempora-first sync priority, sub-calendar management, tasks sidebar animation, and popover multi-spotlight + all-agenda upgrades
+  - `minor`: Prioritize local Tempora edits over Google Calendar on pending sync queue and conflicts with silent force-push and auto-recreate
+  - `minor`: Add offline-first sub-calendar management with Google 24-color palette, right-click menu, and atomic two-way sync
+  - `minor`: Add smooth slide and collapse animations to Tasks sidebar and completed tasks accordion
+  - `minor`: Add overlapping multi-spotlight view in tray popover and concurrent event count badge in taskbar widget
+  - `minor`: Add upcoming and full agenda scope toggle with date grouping and today jump in tray popover
+  - `minor`: Rebrand application to Tempora with new shield icon assets and silent legacy database and keyring migration
 - 2026-12-05 | **0.31.10** (from 0.30.7) | `+0M +1m +3f` | Batch 4 fixes and Task Quick-Add selector
   - `minor`: Tambah opsi Task dan animasi selektor 3 mode (Full/Minimal/Off) di popup mini toolbar taskbar
   - `fix`: Kunci momentum/inertia wheel trackpad agar swipe horizontal tidak bergeser terus-menerus

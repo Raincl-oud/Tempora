@@ -1337,36 +1337,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "gcalender"
-version = "0.31.10"
-dependencies = [
- "base64 0.23.1",
- "chrono",
- "chrono-tz",
- "deskband11lib",
- "iana-time-zone",
- "keyring",
- "rand",
- "reqwest",
- "rrule",
- "rusqlite",
- "serde",
- "serde_json",
- "sha2",
- "tauri",
- "tauri-build",
- "tauri-plugin-autostart",
- "tauri-plugin-deep-link",
- "tauri-plugin-global-shortcut",
- "tauri-plugin-opener",
- "tauri-plugin-single-instance",
- "tokio",
- "url",
- "uuid",
- "windows",
-]
-
-[[package]]
 name = "gdk"
 version = "0.19.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4657,6 +4627,36 @@ dependencies = [
  "once_cell",
  "rustix",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "tempora"
+version = "0.37.16"
+dependencies = [
+ "base64 0.23.1",
+ "chrono",
+ "chrono-tz",
+ "deskband11lib",
+ "iana-time-zone",
+ "keyring",
+ "rand",
+ "reqwest",
+ "rrule",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tauri",
+ "tauri-build",
+ "tauri-plugin-autostart",
+ "tauri-plugin-deep-link",
+ "tauri-plugin-global-shortcut",
+ "tauri-plugin-opener",
+ "tauri-plugin-single-instance",
+ "tokio",
+ "url",
+ "uuid",
+ "windows",
 ]
 
 [[package]]

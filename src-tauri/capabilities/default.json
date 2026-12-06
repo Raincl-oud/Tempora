@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Capability for GCalender on-demand windows",
+  "description": "Capability for Tempora on-demand windows",
   "windows": ["main", "popover", "quickadd"],
   "permissions": [
     "core:default",

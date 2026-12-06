@@ -1,13 +1,13 @@
 [package]
-name = "gcalender"
-version = "0.31.10"
+name = "tempora"
+version = "0.37.16"
 description = "Standalone Windows 11 Google Calendar desktop app"
-authors = ["GCalender"]
+authors = ["Tempora"]
 edition = "2024"
 rust-version = "1.92"
 
 [lib]
-name = "gcalender_lib"
+name = "tempora_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]
