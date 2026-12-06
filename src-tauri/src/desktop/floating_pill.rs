@@ -67,7 +67,7 @@ fn ensure_pill_class_registered() {
             lpfnWndProc: Some(pill_wnd_proc),
             hInstance: hinst.unwrap_or_default(),
             hCursor: cursor,
-            lpszClassName: w!("GCalenderFloatingPillWnd"),
+            lpszClassName: w!("TemporaFloatingPillWnd"),
             ..Default::default()
         };
         let _ = RegisterClassExW(&wc);
@@ -115,8 +115,8 @@ pub fn create_floating_pill(
     let hwnd = match unsafe {
         CreateWindowExW(
             WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
-            w!("GCalenderFloatingPillWnd"),
-            w!("GCalender"),
+            w!("TemporaFloatingPillWnd"),
+            w!("Tempora"),
             WS_POPUP,
             pos_x,
             pos_y,

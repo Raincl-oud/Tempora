@@ -321,11 +321,11 @@ pub fn send_test_toast(app: &AppHandle, lang: Language) -> Result<(), AppError> 
 
     let (default_title, default_subtitle) = match lang {
         Language::Id => (
-            "Tes Notifikasi GCalender",
+            "Tes Notifikasi Tempora",
             "Pengingat desktop aktif & tombol aksi berfungsi",
         ),
         Language::En => (
-            "GCalender Test Notification",
+            "Tempora Test Notification",
             "Desktop reminders are active & action buttons work",
         ),
     };
@@ -792,7 +792,7 @@ fn run_tick(
         if let Some(ev) = state.db.get_event(&snooze.event_id)? {
             if ev.status != EventStatus::Cancelled && ev.self_rsvp != RsvpStatus::Declined {
                 let title = if ev.summary.trim().is_empty() {
-                    "GCalender"
+                    "Tempora"
                 } else {
                     ev.summary.trim()
                 };

@@ -13,7 +13,8 @@ use tokio::net::TcpListener;
 
 use crate::models::{AppError, OAuthConnectionState, OAuthStatusDto};
 
-pub const KEYRING_SERVICE: &str = "com.gcalender.desktop";
+pub const KEYRING_SERVICE: &str = "com.tempora.desktop";
+pub const LEGACY_KEYRING_SERVICE: &str = "com.gcalender.desktop";
 pub const KEY_CLIENT_CREDS: &str = "google_oauth_client";
 pub const KEY_OAUTH_TOKENS: &str = "google_oauth_tokens";
 pub const GOOGLE_AUTH_ENDPOINT: &str = "https://accounts.google.com/o/oauth2/v2/auth";
@@ -48,15 +49,67 @@ pub trait CredentialStore: Send + Sync {
 #[derive(Default, Clone, Copy)]
 pub struct KeyringStore;
 
+pub fn read_with_legacy_fallback<F1, F2, F3>(
+    read_primary: F1,
+    read_legacy: F2,
+    write_primary: F3,
+) -> Result<Option<String>, AppError>
+where
+    F1: FnOnce() -> Result<Option<String>, AppError>,
+    F2: FnOnce() -> Result<Option<String>, AppError>,
+    F3: FnOnce(&str) -> Result<(), AppError>,
+{
+    if let Some(secret) = read_primary()? {
+        return Ok(Some(secret));
+    }
+    if let Some(legacy_secret) = read_legacy()? {
+        let _ = write_primary(&legacy_secret);
+        return Ok(Some(legacy_secret));
+    }
+    Ok(None)
+}
+
+pub fn delete_with_legacy_cleanup<F1, F2>(
+    mut delete_primary: F1,
+    mut delete_legacy: F2,
+) -> Result<(), AppError>
+where
+    F1: FnMut() -> Result<(), AppError>,
+    F2: FnMut() -> Result<(), AppError>,
+{
+    delete_primary()?;
+    // Best-effort cleanup of legacy `com.gcalender.desktop` entry so
+    // `read_with_legacy_fallback` cannot resurrect tokens after disconnect.
+    let _ = delete_legacy();
+    Ok(())
+}
+
+fn read_keyring_entry(service: &str, key: &str) -> Result<Option<String>, AppError> {
+    let entry = keyring::Entry::new(service, key)
+        .map_err(|e| AppError::auth(format!("Keyring entry error: {e}")))?;
+    match entry.get_password() {
+        Ok(v) => Ok(Some(v)),
+        Err(keyring::Error::NoEntry) => Ok(None),
+        Err(e) => Err(AppError::auth(format!("Keyring read error: {e}"))),
+    }
+}
+
+fn delete_keyring_entry(service: &str, key: &str) -> Result<(), AppError> {
+    let entry = keyring::Entry::new(service, key)
+        .map_err(|e| AppError::auth(format!("Keyring entry error: {e}")))?;
+    match entry.delete_credential() {
+        Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+        Err(e) => Err(AppError::auth(format!("Keyring delete error: {e}"))),
+    }
+}
+
 impl CredentialStore for KeyringStore {
     fn get_secret(&self, key: &str) -> Result<Option<String>, AppError> {
-        let entry = keyring::Entry::new(KEYRING_SERVICE, key)
-            .map_err(|e| AppError::auth(format!("Keyring entry error: {e}")))?;
-        match entry.get_password() {
-            Ok(v) => Ok(Some(v)),
-            Err(keyring::Error::NoEntry) => Ok(None),
-            Err(e) => Err(AppError::auth(format!("Keyring read error: {e}"))),
-        }
+        read_with_legacy_fallback(
+            || read_keyring_entry(KEYRING_SERVICE, key),
+            || read_keyring_entry(LEGACY_KEYRING_SERVICE, key),
+            |value| self.set_secret(key, value),
+        )
     }
 
     fn set_secret(&self, key: &str, value: &str) -> Result<(), AppError> {
@@ -68,12 +121,10 @@ impl CredentialStore for KeyringStore {
     }
 
     fn delete_secret(&self, key: &str) -> Result<(), AppError> {
-        let entry = keyring::Entry::new(KEYRING_SERVICE, key)
-            .map_err(|e| AppError::auth(format!("Keyring entry error: {e}")))?;
-        match entry.delete_credential() {
-            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
-            Err(e) => Err(AppError::auth(format!("Keyring delete error: {e}"))),
-        }
+        delete_with_legacy_cleanup(
+            || delete_keyring_entry(KEYRING_SERVICE, key),
+            || delete_keyring_entry(LEGACY_KEYRING_SERVICE, key),
+        )
     }
 }
 
@@ -441,8 +492,8 @@ where
 
     let success_html = "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nConnection: close\r\n\r\n\
         <html><body style='font-family:Segoe UI,sans-serif;padding:40px;text-align:center'>\
-        <h2>Berhasil terhubung ke GCalender!</h2>\
-        <p>Connected to GCalender. Anda dapat menutup tab ini dan kembali ke aplikasi.</p>\
+        <h2>Berhasil terhubung ke Tempora!</h2>\
+        <p>Connected to Tempora. Anda dapat menutup tab ini dan kembali ke aplikasi.</p>\
         </body></html>";
     let _ = socket.write_all(success_html.as_bytes()).await;
     drop(socket);

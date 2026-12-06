@@ -96,9 +96,64 @@ fn append_all_day_tooltip(tooltip: &mut String, all_day_today: &[&EventInstance]
     tooltip.push_str(&format!("{label}: {}", titles.join(", ")));
 }
 
+fn find_overlapping_cluster<'a>(
+    timed: &'a [TimedEntry<'a>],
+    primary: &'a TimedEntry<'a>,
+    now: DateTime<Utc>,
+    local_tz: Tz,
+) -> Vec<&'a TimedEntry<'a>> {
+    let primary_date = primary.start.with_timezone(&local_tz).date_naive();
+    let same_day_active: Vec<&TimedEntry<'a>> = timed
+        .iter()
+        .filter(|e| {
+            e.end > now && e.start.with_timezone(&local_tz).date_naive() == primary_date
+        })
+        .collect();
+
+    let mut in_cluster = vec![false; same_day_active.len()];
+    let mut queue: Vec<&TimedEntry<'a>> = Vec::new();
+    for (i, e) in same_day_active.iter().enumerate() {
+        if std::ptr::eq(e.inst, primary.inst) {
+            in_cluster[i] = true;
+            queue.push(e);
+        }
+    }
+
+    let mut head = 0;
+    while head < queue.len() {
+        let cur = queue[head];
+        head += 1;
+        for (i, cand) in same_day_active.iter().enumerate() {
+            if !in_cluster[i] && cand.start < cur.end && cur.start < cand.end {
+                in_cluster[i] = true;
+                queue.push(cand);
+            }
+        }
+    }
+
+    let mut overlaps: Vec<&TimedEntry<'a>> = same_day_active
+        .into_iter()
+        .enumerate()
+        .filter(|(i, e)| in_cluster[*i] && !std::ptr::eq(e.inst, primary.inst))
+        .map(|(_, e)| e)
+        .collect();
+    overlaps.sort_by(|a, b| cmp_timed(a, b));
+    overlaps
+}
+
+fn title_with_overlap_badge(inst: &EventInstance, overlap_count: usize, lang: Language) -> String {
+    let title = event_title(inst, lang);
+    if overlap_count == 0 {
+        title.to_string()
+    } else {
+        format!("{title} (+{overlap_count})")
+    }
+}
+
 fn build_event_tooltip(
     primary: &str,
     entry: &TimedEntry<'_>,
+    overlaps: &[&TimedEntry<'_>],
     local_tz: Tz,
     time_format: TimeFormat,
     all_day_today: &[&EventInstance],
@@ -109,6 +164,19 @@ fn build_event_tooltip(
     let loc = entry.inst.location.trim();
     if !loc.is_empty() {
         tooltip.push_str(&format!(" · {loc}"));
+    }
+    if !overlaps.is_empty() {
+        let header = match lang {
+            Language::Id => "Jadwal bersamaan:",
+            Language::En => "Overlapping:",
+        };
+        tooltip.push('\n');
+        tooltip.push_str(header);
+        for ov in overlaps {
+            let ov_range = format_time_range(ov.start, ov.end, local_tz, time_format);
+            let ov_title = event_title(ov.inst, lang);
+            tooltip.push_str(&format!("\n• {ov_range} · {ov_title}"));
+        }
     }
     append_all_day_tooltip(&mut tooltip, all_day_today, lang);
     tooltip
@@ -186,7 +254,8 @@ pub fn compute_taskbar_model(
     {
         let diff_secs = (soon.start - now).num_seconds();
         let mins = (diff_secs / 60).max(1);
-        let title = event_title(soon.inst, lang);
+        let overlaps = find_overlapping_cluster(&timed, soon, now, local_tz);
+        let title = title_with_overlap_badge(soon.inst, overlaps.len(), lang);
         let primary_text = match lang {
             Language::Id => format!("{title} · {mins} {}", s.taskbar_min_unit),
             Language::En => format!("{title} · {}{mins}{}", s.taskbar_in_prefix, s.taskbar_min_unit),
@@ -195,6 +264,7 @@ pub fn compute_taskbar_model(
         let tooltip = build_event_tooltip(
             &primary_text,
             soon,
+            &overlaps,
             local_tz,
             time_format,
             &all_day_today,
@@ -220,7 +290,8 @@ pub fn compute_taskbar_model(
     {
         let rem_secs = (live.end - now).num_seconds();
         let mins = (rem_secs / 60).max(1);
-        let title = event_title(live.inst, lang);
+        let overlaps = find_overlapping_cluster(&timed, live, now, local_tz);
+        let title = title_with_overlap_badge(live.inst, overlaps.len(), lang);
         let primary_text = match lang {
             Language::Id => format!(
                 "{} {title} · {} {mins} {}",
@@ -235,6 +306,7 @@ pub fn compute_taskbar_model(
         let tooltip = build_event_tooltip(
             &primary_text,
             live,
+            &overlaps,
             local_tz,
             time_format,
             &all_day_today,
@@ -259,13 +331,15 @@ pub fn compute_taskbar_model(
         .min_by(|a, b| cmp_timed(a, b))
     {
         let start_str = format_local_time(next_today.start, local_tz, time_format);
-        let title = event_title(next_today.inst, lang);
+        let overlaps = find_overlapping_cluster(&timed, next_today, now, local_tz);
+        let title = title_with_overlap_badge(next_today.inst, overlaps.len(), lang);
         let primary_text = format!("{start_str} · {title}");
         let secondary_text =
             format_relative_wait((next_today.start - now).num_seconds(), lang);
         let tooltip = build_event_tooltip(
             &primary_text,
             next_today,
+            &overlaps,
             local_tz,
             time_format,
             &all_day_today,
@@ -290,13 +364,15 @@ pub fn compute_taskbar_model(
         .min_by(|a, b| cmp_timed(a, b))
     {
         let start_str = format_local_time(first_tomorrow.start, local_tz, time_format);
-        let title = event_title(first_tomorrow.inst, lang);
+        let overlaps = find_overlapping_cluster(&timed, first_tomorrow, now, local_tz);
+        let title = title_with_overlap_badge(first_tomorrow.inst, overlaps.len(), lang);
         let primary_text = format!("{} {start_str} · {title}", s.taskbar_tomorrow_prefix);
         let secondary_text =
             format_time_range(first_tomorrow.start, first_tomorrow.end, local_tz, time_format);
         let tooltip = build_event_tooltip(
             &primary_text,
             first_tomorrow,
+            &overlaps,
             local_tz,
             time_format,
             &all_day_today,

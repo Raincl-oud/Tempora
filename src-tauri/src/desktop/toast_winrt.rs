@@ -3,7 +3,7 @@ use tauri_plugin_deep_link::DeepLinkExt;
 
 use crate::models::AppError;
 
-pub const APP_AUMID: &str = "com.gcalender.desktop";
+pub const APP_AUMID: &str = "com.tempora.desktop";
 
 pub fn ensure_toast_registration(app: &AppHandle) {
     let _ = app.deep_link().register_all();
@@ -59,8 +59,8 @@ mod win_impl {
             .join("Windows")
             .join("Start Menu")
             .join("Programs");
-        programs.join("GCalender.lnk").is_file()
-            || programs.join("GCalender").join("GCalender.lnk").is_file()
+        programs.join("Tempora.lnk").is_file()
+            || programs.join("Tempora").join("Tempora.lnk").is_file()
     }
 
     fn resolve_icon_path(app: &AppHandle) -> Option<String> {
@@ -109,7 +109,7 @@ mod win_impl {
 
     pub fn ensure_windows_aumid(app: &AppHandle) {
         unsafe {
-            let _ = SetCurrentProcessExplicitAppUserModelID(w!("com.gcalender.desktop"));
+            let _ = SetCurrentProcessExplicitAppUserModelID(w!("com.tempora.desktop"));
         }
 
         if start_menu_lnk_exists() {
@@ -120,7 +120,7 @@ mod win_impl {
         let mut hkey = HKEY::default();
         let status = unsafe { RegCreateKeyW(HKEY_CURRENT_USER, PCWSTR(subkey.as_ptr()), &mut hkey) };
         if status == ERROR_SUCCESS {
-            write_reg_sz(hkey, "DisplayName", "GCalender");
+            write_reg_sz(hkey, "DisplayName", "Tempora");
             if let Some(icon) = resolve_icon_path(app) {
                 write_reg_sz(hkey, "IconUri", &icon);
             }

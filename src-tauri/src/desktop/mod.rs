@@ -64,9 +64,10 @@ pub fn init_desktop(
 }
 
 pub fn handle_single_instance_args(app: &AppHandle, argv: &[String]) {
-    let has_deep_link = argv
-        .iter()
-        .any(|arg| arg.trim().trim_matches('"').to_ascii_lowercase().starts_with("gcalender://"));
+    let has_deep_link = argv.iter().any(|arg| {
+        let lower = arg.trim().trim_matches('"').to_ascii_lowercase();
+        lower.starts_with("tempora://") || lower.starts_with("gcalender://")
+    });
     if has_deep_link {
         deep_link::handle_args(app, argv);
         return;

@@ -2,25 +2,30 @@ use std::collections::{HashMap, HashSet};
 
 use chrono::{TimeZone, Utc};
 use chrono_tz::Asia::Jakarta;
-use gcalender_lib::desktop::next_event::compute_taskbar_model;
-use gcalender_lib::desktop::scheduler::{
+use tempora_lib::desktop::next_event::compute_taskbar_model;
+use tempora_lib::desktop::scheduler::{
     format_event_subtitle, format_snooze_subtitle, is_daily_digest_due, select_due_reminders,
 };
-use gcalender_lib::desktop::toast_xml::{
+use tempora_lib::desktop::toast_xml::{
     build_event_toast_xml, build_event_toast_xml_for_record, build_tasks_digest_toast_xml,
     escape_xml, parse_toast_uri, resolve_toast_primary_action,
 };
-use gcalender_lib::desktop::windows::{
+use tempora_lib::desktop::windows::{
     clamp_popover_bounds, clamp_quickadd_bounds, should_open_main_on_startup,
 };
-use gcalender_lib::google::calendar_api::ApiError;
-use gcalender_lib::google::sync_worker::api_error_to_app_error;
-use gcalender_lib::models::{
+use tempora_lib::google::auth::{
+    delete_with_legacy_cleanup, read_with_legacy_fallback, KEYRING_SERVICE,
+    LEGACY_KEYRING_SERVICE,
+};
+use tempora_lib::google::calendar_api::ApiError;
+use tempora_lib::google::sync_worker::api_error_to_app_error;
+use tempora_lib::migrate_legacy_db_if_needed;
+use tempora_lib::models::{
     AppErrorCode, AppSettings, CalendarRecord, EventInstance, EventRecord, EventStatus, Language,
     MeetingProvider, Provenance, ReminderMethod, ReminderRule, RsvpStatus, TimeFormat,
     ToastDeepLinkAction,
 };
-use gcalender_lib::recurrence::{build_event_instance, expand_events, extract_meeting_url};
+use tempora_lib::recurrence::{build_event_instance, expand_events, extract_meeting_url};
 
 fn timed_instance(
     id: &str,
@@ -105,7 +110,8 @@ fn upcoming_soon_under_15m_preempts_live_event_in_both_languages() {
         Language::Id,
         TimeFormat::H24,
     );
-    assert_eq!(model_id.primary_text, "Client Call · 10 mnt");
+    assert_eq!(model_id.primary_text, "Client Call (+1) · 10 mnt");
+    assert!(model_id.tooltip.contains("Design Sync"));
     assert!(model_id.is_urgent);
     assert!(!model_id.is_live);
     assert_eq!(model_id.target_event_id.as_deref(), Some("evt_soon"));
@@ -118,7 +124,8 @@ fn upcoming_soon_under_15m_preempts_live_event_in_both_languages() {
         Language::En,
         TimeFormat::H24,
     );
-    assert_eq!(model_en.primary_text, "Client Call · in 10m");
+    assert_eq!(model_en.primary_text, "Client Call (+1) · in 10m");
+    assert!(model_en.tooltip.contains("Design Sync"));
     assert!(model_en.is_urgent);
     assert!(!model_en.is_live);
 }
@@ -286,7 +293,8 @@ fn next_today_first_tomorrow_tie_break_and_declined_cancelled_filtering() {
         Language::En,
         TimeFormat::H24,
     );
-    assert_eq!(model_tie.primary_text, "Live: Quick Checkin · 15m left");
+    assert_eq!(model_tie.primary_text, "Live: Quick Checkin (+1) · 15m left");
+    assert!(model_tie.tooltip.contains("Workshop"));
     assert_eq!(model_tie.target_event_id.as_deref(), Some("evt_short"));
 }
 
@@ -321,7 +329,7 @@ fn toast_xml_escapes_entities_includes_join_only_with_meeting_url_and_roundtrips
     assert!(xml_with_meet.contains("Room &apos;A&apos;"));
     assert!(xml_with_meet.contains("content=\"Join Meet\""));
     assert!(xml_with_meet.contains("content=\"Tunda 5 mnt\""));
-    assert!(xml_with_meet.contains("gcalender://toast?action=join&amp;event=evt%261%3C2%3E"));
+    assert!(xml_with_meet.contains("tempora://toast?action=join&amp;event=evt%261%3C2%3E"));
 
     let xml_no_meet = build_event_toast_xml(
         "evt_plain",
@@ -340,12 +348,12 @@ fn toast_xml_escapes_entities_includes_join_only_with_meeting_url_and_roundtrips
     assert!(xml_no_meet.contains("content=\"Snooze 10m\""));
 
     let tasks_xml = build_tasks_digest_toast_xml(3, Language::Id);
-    assert!(tasks_xml.contains("gcalender://toast?action=open_tasks"));
+    assert!(tasks_xml.contains("tempora://toast?action=open_tasks"));
     assert!(tasks_xml.contains("3 tugas belum selesai hari ini"));
 
-    // Roundtrip URI parser
+    // Roundtrip URI parser (Tempora + legacy GCalender fallback)
     let parsed_open = parse_toast_uri(
-        "gcalender://toast?action=open&event=evt%261%3C2%3E&start=2026-12-02T09%3A00%3A00%2B07%3A00",
+        "tempora://toast?action=open&event=evt%261%3C2%3E&start=2026-12-02T09%3A00%3A00%2B07%3A00",
     );
     assert_eq!(
         parsed_open,
@@ -356,7 +364,7 @@ fn toast_xml_escapes_entities_includes_join_only_with_meeting_url_and_roundtrips
     );
 
     let parsed_snooze = parse_toast_uri(
-        "\"gcalender://toast?action=snooze&event=evt_1&start=2026-12-02T02:00:00Z&mins=15\"",
+        "\"tempora://toast?action=snooze&event=evt_1&start=2026-12-02T02:00:00Z&mins=15\"",
     );
     assert_eq!(
         parsed_snooze,
@@ -368,11 +376,15 @@ fn toast_xml_escapes_entities_includes_join_only_with_meeting_url_and_roundtrips
     );
 
     assert_eq!(
+        parse_toast_uri("tempora://toast?action=open_tasks"),
+        Some(ToastDeepLinkAction::OpenTasks)
+    );
+    assert_eq!(
         parse_toast_uri("gcalender://toast?action=open_tasks"),
         Some(ToastDeepLinkAction::OpenTasks)
     );
     assert_eq!(parse_toast_uri("https://example.com"), None);
-    assert_eq!(parse_toast_uri("gcalender://toast?action=unknown"), None);
+    assert_eq!(parse_toast_uri("tempora://toast?action=unknown"), None);
     assert_eq!(escape_xml("<&>\"'"), "&lt;&amp;&gt;&quot;&apos;");
 }
 
@@ -406,7 +418,7 @@ fn boundary_15m_preemption_empty_summary_and_all_day_exclusive_end() {
         Language::En,
         TimeFormat::H24,
     );
-    assert_eq!(model_exact.primary_text, "Live: (Untitled) · 20m left");
+    assert_eq!(model_exact.primary_text, "Live: (Untitled) (+1) · 20m left");
     assert!(model_exact.is_live);
     assert!(!model_exact.tooltip.contains("Kemarin"));
 
@@ -425,7 +437,7 @@ fn boundary_15m_preemption_empty_summary_and_all_day_exclusive_end() {
         Language::Id,
         TimeFormat::H24,
     );
-    assert_eq!(model_preempt.primary_text, "Preempting Sync · 14 mnt");
+    assert_eq!(model_preempt.primary_text, "Preempting Sync (+1) · 14 mnt");
     assert!(model_preempt.is_urgent);
 }
 
@@ -482,7 +494,7 @@ fn toast_xml_from_event_record_extracts_meeting_url_and_startup_args_check() {
     assert!(xml.contains("action=join&amp;event=evt_zoom_1"));
 
     let join_parsed = parse_toast_uri(
-        "gcalender://toast?action=join&event=evt_zoom_1&start=2026-12-02T07%3A00%3A00Z",
+        "tempora://toast?action=join&event=evt_zoom_1&start=2026-12-02T07%3A00%3A00Z",
     );
     assert_eq!(
         join_parsed,
@@ -492,13 +504,17 @@ fn toast_xml_from_event_record_extracts_meeting_url_and_startup_args_check() {
         })
     );
 
-    assert!(should_open_main_on_startup(&["gcalender.exe".to_string()]));
+    assert!(should_open_main_on_startup(&["tempora.exe".to_string()]));
     assert!(!should_open_main_on_startup(&[
-        "gcalender.exe".to_string(),
+        "tempora.exe".to_string(),
         "--minimized".to_string()
     ]));
     assert!(!should_open_main_on_startup(&[
-        "gcalender.exe".to_string(),
+        "tempora.exe".to_string(),
+        "tempora://toast?action=open&event=e1&start=s1".to_string()
+    ]));
+    assert!(!should_open_main_on_startup(&[
+        "tempora.exe".to_string(),
         "gcalender://toast?action=open&event=e1&start=s1".to_string()
     ]));
 }
@@ -585,7 +601,7 @@ fn dynamic_toast_primary_action_labels_cover_all_platforms_and_locations() {
     );
     assert!(loc_xml.contains("action=open_location&amp;event=evt_loc"));
     assert_eq!(
-        parse_toast_uri("gcalender://toast?action=open_location&event=evt_loc&start=2026-12-02T03%3A00%3A00Z"),
+        parse_toast_uri("tempora://toast?action=open_location&event=evt_loc&start=2026-12-02T03%3A00%3A00Z"),
         Some(ToastDeepLinkAction::OpenLocation {
             event_id: "evt_loc".to_string(),
             instance_start: "2026-12-02T03:00:00Z".to_string(),
@@ -595,7 +611,7 @@ fn dynamic_toast_primary_action_labels_cover_all_platforms_and_locations() {
 
 #[test]
 fn catchup_reminders_fire_missed_today_once_dedup_multi_offsets_and_ignore_yesterday() {
-    use gcalender_lib::models::AccessRole;
+    use tempora_lib::models::AccessRole;
 
     let cal = CalendarRecord {
         id: "cal_1".to_string(),
@@ -877,7 +893,7 @@ fn api_error_to_app_error_maps_client_4xx_to_non_retryable_error_while_keeping_n
 
 #[test]
 fn batch4_wrong_day_and_wrong_weekday_recurrence_never_fire_at_same_hhmm() {
-    use gcalender_lib::models::AccessRole;
+    use tempora_lib::models::AccessRole;
 
     let cal = CalendarRecord {
         id: "cal_1".to_string(),
@@ -1011,7 +1027,7 @@ fn batch4_wrong_day_and_wrong_weekday_recurrence_never_fire_at_same_hhmm() {
 
 #[test]
 fn batch4_multiday_advance_reminders_and_snooze_subtitles_and_digest_epoch() {
-    use gcalender_lib::models::AccessRole;
+    use tempora_lib::models::AccessRole;
 
     let cal = CalendarRecord {
         id: "cal_1".to_string(),
@@ -1201,4 +1217,228 @@ fn batch4_multiday_advance_reminders_and_snooze_subtitles_and_digest_epoch() {
         ),
         Some("2026-03-08".to_string())
     );
+}
+
+#[test]
+fn taskbar_multi_spotlight_transitive_cluster_overlap_and_tooltip() {
+    // 2026-12-02 09:15 WIB == 02:15 UTC
+    let now = Utc.with_ymd_and_hms(2026, 12, 2, 2, 15, 0).unwrap();
+
+    // Cluster: A (09:00-10:00 WIB) overlaps B (09:30-11:00 WIB), B overlaps C (10:30-11:30 WIB)
+    let ev_a = timed_instance(
+        "evt_a",
+        "Standup A",
+        "2026-12-02T02:00:00Z",
+        "2026-12-02T03:00:00Z",
+        "#4986E7",
+    );
+    let ev_b = timed_instance(
+        "evt_b",
+        "Design Review B",
+        "2026-12-02T02:30:00Z",
+        "2026-12-02T04:00:00Z",
+        "#FA573C",
+    );
+    let ev_c = timed_instance(
+        "evt_c",
+        "Sync C",
+        "2026-12-02T03:30:00Z",
+        "2026-12-02T04:30:00Z",
+        "#16A765",
+    );
+    // Disjoint later event D (14:00-15:00 WIB) must NOT appear in (+N) or tooltip
+    let ev_d = timed_instance(
+        "evt_d",
+        "Afternoon D",
+        "2026-12-02T07:00:00Z",
+        "2026-12-02T08:00:00Z",
+        "#1A73E8",
+    );
+    // Cancelled and declined overlaps must be ignored
+    let mut ev_can = timed_instance(
+        "evt_can",
+        "Cancelled Overlap",
+        "2026-12-02T02:10:00Z",
+        "2026-12-02T03:00:00Z",
+        "#1A73E8",
+    );
+    ev_can.status = EventStatus::Cancelled;
+    let mut ev_dec = timed_instance(
+        "evt_dec",
+        "Declined Overlap",
+        "2026-12-02T02:10:00Z",
+        "2026-12-02T03:00:00Z",
+        "#1A73E8",
+    );
+    ev_dec.self_rsvp = RsvpStatus::Declined;
+
+    let instances = vec![ev_a, ev_b, ev_c, ev_d, ev_can, ev_dec];
+    let model_id = compute_taskbar_model(now, Jakarta, &instances, Language::Id, TimeFormat::H24);
+    assert_eq!(model_id.primary_text, "Live: Standup A (+2) · sisa 45 mnt");
+    assert!(model_id.tooltip.contains("Design Review B"));
+    assert!(model_id.tooltip.contains("Sync C"));
+    assert!(!model_id.tooltip.contains("Afternoon D"));
+    assert!(!model_id.tooltip.contains("Cancelled Overlap"));
+    assert!(!model_id.tooltip.contains("Declined Overlap"));
+
+    let model_en = compute_taskbar_model(now, Jakarta, &instances, Language::En, TimeFormat::H24);
+    assert_eq!(model_en.primary_text, "Live: Standup A (+2) · 45m left");
+    assert!(model_en.tooltip.contains("Overlapping:"));
+}
+
+#[test]
+fn legacy_db_migration_copies_main_and_sidecars_and_never_overwrites_existing() {
+    let base = std::env::temp_dir().join(format!(
+        "tempora_db_migrate_test_{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&base);
+    let legacy_dir = base.join("com.gcalender.desktop");
+    let new_dir = base.join("com.tempora.desktop");
+    std::fs::create_dir_all(&legacy_dir).unwrap();
+    std::fs::create_dir_all(&new_dir).unwrap();
+
+    std::fs::write(legacy_dir.join("gcalender.db"), b"legacy-sqlite-bytes").unwrap();
+    std::fs::write(legacy_dir.join("gcalender.db-wal"), b"legacy-wal").unwrap();
+    std::fs::write(legacy_dir.join("gcalender.db-shm"), b"legacy-shm").unwrap();
+
+    migrate_legacy_db_if_needed(&new_dir, &legacy_dir);
+
+    assert_eq!(
+        std::fs::read(new_dir.join("tempora.db")).unwrap(),
+        b"legacy-sqlite-bytes"
+    );
+    assert_eq!(
+        std::fs::read(new_dir.join("tempora.db-wal")).unwrap(),
+        b"legacy-wal"
+    );
+    assert_eq!(
+        std::fs::read(new_dir.join("tempora.db-shm")).unwrap(),
+        b"legacy-shm"
+    );
+    // Legacy backup remains untouched
+    assert!(legacy_dir.join("gcalender.db").is_file());
+
+    // Subsequent runs or existing Tempora DB must NEVER be overwritten
+    std::fs::write(new_dir.join("tempora.db"), b"newer-tempora-bytes").unwrap();
+    migrate_legacy_db_if_needed(&new_dir, &legacy_dir);
+    assert_eq!(
+        std::fs::read(new_dir.join("tempora.db")).unwrap(),
+        b"newer-tempora-bytes"
+    );
+
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn legacy_keyring_fallback_migrates_missing_primary_secret_only_when_needed() {
+    assert_eq!(KEYRING_SERVICE, "com.tempora.desktop");
+    assert_eq!(LEGACY_KEYRING_SERVICE, "com.gcalender.desktop");
+
+    // 1. Primary exists -> returns primary without reading or writing legacy
+    let mut legacy_called = false;
+    let mut written: Option<String> = None;
+    let res1 = read_with_legacy_fallback(
+        || Ok(Some("primary-secret".to_string())),
+        || {
+            legacy_called = true;
+            Ok(Some("legacy-secret".to_string()))
+        },
+        |val| {
+            written = Some(val.to_string());
+            Ok(())
+        },
+    )
+    .unwrap();
+    assert_eq!(res1.as_deref(), Some("primary-secret"));
+    assert!(!legacy_called);
+    assert!(written.is_none());
+
+    // 2. Primary missing, legacy exists -> reads legacy and persists to primary
+    let mut migrated: Option<String> = None;
+    let res2 = read_with_legacy_fallback(
+        || Ok(None),
+        || Ok(Some("legacy-secret".to_string())),
+        |val| {
+            migrated = Some(val.to_string());
+            Ok(())
+        },
+    )
+    .unwrap();
+    assert_eq!(res2.as_deref(), Some("legacy-secret"));
+    assert_eq!(migrated.as_deref(), Some("legacy-secret"));
+
+    // 3. Neither exists -> returns None without writing
+    let mut wrote_empty = false;
+    let res3 = read_with_legacy_fallback(
+        || Ok(None),
+        || Ok(None),
+        |_| {
+            wrote_empty = true;
+            Ok(())
+        },
+    )
+    .unwrap();
+    assert_eq!(res3, None);
+    assert!(!wrote_empty);
+}
+
+#[test]
+fn delete_with_legacy_cleanup_prevents_resurrection_after_disconnect() {
+    use std::cell::RefCell;
+
+    let primary = RefCell::new(Some("migrated-token".to_string()));
+    let legacy = RefCell::new(Some("legacy-token".to_string()));
+
+    // First read sees primary directly.
+    let before = read_with_legacy_fallback(
+        || Ok(primary.borrow().clone()),
+        || Ok(legacy.borrow().clone()),
+        |val| {
+            *primary.borrow_mut() = Some(val.to_string());
+            Ok(())
+        },
+    )
+    .unwrap();
+    assert_eq!(before.as_deref(), Some("migrated-token"));
+
+    // Disconnect deletes both primary and legacy secrets.
+    delete_with_legacy_cleanup(
+        || {
+            *primary.borrow_mut() = None;
+            Ok(())
+        },
+        || {
+            *legacy.borrow_mut() = None;
+            Ok(())
+        },
+    )
+    .unwrap();
+    assert!(primary.borrow().is_none());
+    assert!(legacy.borrow().is_none());
+
+    // Subsequent status read must return None and never resurrect the legacy token.
+    let after = read_with_legacy_fallback(
+        || Ok(primary.borrow().clone()),
+        || Ok(legacy.borrow().clone()),
+        |val| {
+            *primary.borrow_mut() = Some(val.to_string());
+            Ok(())
+        },
+    )
+    .unwrap();
+    assert_eq!(after, None);
+    assert!(primary.borrow().is_none());
+
+    // Legacy failure is best-effort and does not fail primary deletion.
+    *primary.borrow_mut() = Some("fresh-token".to_string());
+    delete_with_legacy_cleanup(
+        || {
+            *primary.borrow_mut() = None;
+            Ok(())
+        },
+        || Err(tempora_lib::models::AppError::auth("legacy unavailable")),
+    )
+    .unwrap();
+    assert!(primary.borrow().is_none());
 }

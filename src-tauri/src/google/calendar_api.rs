@@ -4,8 +4,9 @@ use serde_json::{json, Value};
 use uuid::Uuid;
 
 use crate::models::{
-    normalize_transparency, normalize_visibility, AccessRole, Attendee, CalendarRecord,
-    EventRecord, EventStatus, Provenance, ReminderMethod, ReminderRule, RsvpStatus, SendUpdates,
+    normalize_transparency, normalize_visibility, resolve_calendar_color, AccessRole, Attendee,
+    CalendarRecord, EventRecord, EventStatus, Provenance, ReminderMethod, ReminderRule,
+    RsvpStatus, SendUpdates,
 };
 use crate::recurrence::expander::canonical_start_key;
 use crate::recurrence::extract_meeting_url;
@@ -97,6 +98,81 @@ struct GoogleEventsListResponse {
     next_sync_token: Option<String>,
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct CalendarListPatch {
+    pub summary_override: Option<String>,
+    pub color_id: Option<String>,
+    pub background_color: Option<String>,
+    pub foreground_color: Option<String>,
+    pub default_reminders: Option<Vec<ReminderRule>>,
+}
+
+fn parse_google_calendar_entry(
+    entry: GoogleCalendarEntry,
+    default_role: AccessRole,
+    now_iso: String,
+) -> CalendarRecord {
+    let is_primary = entry.primary.unwrap_or(false);
+    let default_reminders = entry
+        .default_reminders
+        .into_iter()
+        .filter_map(|r| match r.method.as_str() {
+            "popup" => Some(ReminderRule {
+                method: ReminderMethod::Popup,
+                minutes: r.minutes,
+            }),
+            "email" => Some(ReminderRule {
+                method: ReminderMethod::Email,
+                minutes: r.minutes,
+            }),
+            _ => None,
+        })
+        .collect();
+
+    let (color_id, background_color, foreground_color) =
+        if entry.color_id.is_some() || entry.background_color.is_some() {
+            resolve_calendar_color(
+                entry.color_id.as_deref(),
+                entry.background_color.as_deref(),
+                entry.foreground_color.as_deref(),
+            )
+        } else {
+            (
+                None,
+                "#1A73E8".to_string(),
+                entry.foreground_color.unwrap_or_else(|| "#FFFFFF".to_string()),
+            )
+        };
+
+    CalendarRecord {
+        id: entry.id,
+        summary: entry
+            .summary_override
+            .or(entry.summary)
+            .unwrap_or_else(|| "Calendar".to_string()),
+        description: entry.description.unwrap_or_default(),
+        time_zone: entry.time_zone.unwrap_or_else(|| "UTC".to_string()),
+        color_id,
+        background_color,
+        foreground_color,
+        access_role: entry
+            .access_role
+            .as_deref()
+            .map(AccessRole::from_db)
+            .unwrap_or(default_role),
+        is_primary,
+        is_selected: is_primary,
+        default_reminders,
+        all_day_default_reminders: Vec::new(),
+        provenance: Provenance::Google,
+        has_sync_token: false,
+        updated_at: now_iso,
+        sync_token: None,
+        etag: entry.etag,
+        deleted_at: None,
+    }
+}
+
 #[derive(Clone)]
 pub struct CalendarApiClient {
     http: reqwest::Client,
@@ -150,50 +226,11 @@ impl CalendarApiClient {
                 if entry.deleted == Some(true) {
                     continue;
                 }
-                let is_primary = entry.primary.unwrap_or(false);
-                let default_reminders = entry
-                    .default_reminders
-                    .into_iter()
-                    .filter_map(|r| match r.method.as_str() {
-                        "popup" => Some(ReminderRule {
-                            method: ReminderMethod::Popup,
-                            minutes: r.minutes,
-                        }),
-                        "email" => Some(ReminderRule {
-                            method: ReminderMethod::Email,
-                            minutes: r.minutes,
-                        }),
-                        _ => None,
-                    })
-                    .collect();
-
-                all.push(CalendarRecord {
-                    id: entry.id,
-                    summary: entry
-                        .summary_override
-                        .or(entry.summary)
-                        .unwrap_or_else(|| "Calendar".to_string()),
-                    description: entry.description.unwrap_or_default(),
-                    time_zone: entry.time_zone.unwrap_or_else(|| "UTC".to_string()),
-                    color_id: entry.color_id,
-                    background_color: entry.background_color.unwrap_or_else(|| "#1A73E8".to_string()),
-                    foreground_color: entry.foreground_color.unwrap_or_else(|| "#FFFFFF".to_string()),
-                    access_role: entry
-                        .access_role
-                        .as_deref()
-                        .map(AccessRole::from_db)
-                        .unwrap_or(AccessRole::Reader),
-                    is_primary,
-                    is_selected: is_primary,
-                    default_reminders,
-                    all_day_default_reminders: Vec::new(),
-                    provenance: Provenance::Google,
-                    has_sync_token: false,
-                    updated_at: now_iso.clone(),
-                    sync_token: None,
-                    etag: entry.etag,
-                    deleted_at: None,
-                });
+                all.push(parse_google_calendar_entry(
+                    entry,
+                    AccessRole::Reader,
+                    now_iso.clone(),
+                ));
             }
 
             match parsed.next_page_token {
@@ -205,33 +242,30 @@ impl CalendarApiClient {
         Ok(all)
     }
 
-    pub async fn patch_calendar_list_reminders(
+    pub async fn create_calendar(
         &self,
         access_token: &str,
-        calendar_id: &str,
-        default_reminders: &[ReminderRule],
-    ) -> Result<(), ApiError> {
-        let url = format!(
-            "{}/users/me/calendarList/{}",
-            self.base_url,
-            urlencoding_segment(calendar_id)
-        );
-        let reminders: Vec<GoogleReminderDto> = default_reminders
-            .iter()
-            .map(|r| GoogleReminderDto {
-                method: match r.method {
-                    ReminderMethod::Popup => "popup".to_string(),
-                    ReminderMethod::Email => "email".to_string(),
-                },
-                minutes: r.minutes,
-            })
-            .collect();
+        summary: &str,
+        description: &str,
+        time_zone: &str,
+    ) -> Result<CalendarRecord, ApiError> {
+        let url = format!("{}/calendars", self.base_url);
+        let tz = if time_zone.trim().is_empty() {
+            "UTC"
+        } else {
+            time_zone.trim()
+        };
+        let payload = json!({
+            "summary": summary,
+            "description": description,
+            "timeZone": tz,
+        });
 
         let resp = self
             .http
-            .patch(&url)
+            .post(&url)
             .bearer_auth(access_token)
-            .json(&json!({ "defaultReminders": reminders }))
+            .json(&payload)
             .send()
             .await
             .map_err(|e| ApiError::Network(e.to_string()))?;
@@ -240,7 +274,172 @@ impl CalendarApiClient {
         if !status.is_success() {
             return Err(classify_http_status(status, body));
         }
-        Ok(())
+
+        let entry: GoogleCalendarEntry =
+            serde_json::from_str(&body).map_err(|e| ApiError::Parse(e.to_string()))?;
+        let now_iso = Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string();
+        Ok(parse_google_calendar_entry(entry, AccessRole::Owner, now_iso))
+    }
+
+    pub async fn patch_calendar_metadata(
+        &self,
+        access_token: &str,
+        calendar_id: &str,
+        summary: Option<&str>,
+        description: Option<&str>,
+        time_zone: Option<&str>,
+    ) -> Result<CalendarRecord, ApiError> {
+        let url = format!(
+            "{}/calendars/{}",
+            self.base_url,
+            urlencoding_segment(calendar_id)
+        );
+        let mut payload = json!({});
+        if let Some(s) = summary {
+            payload["summary"] = json!(s);
+        }
+        if let Some(d) = description {
+            payload["description"] = json!(d);
+        }
+        if let Some(tz) = time_zone {
+            payload["timeZone"] = json!(tz);
+        }
+
+        let resp = self
+            .http
+            .patch(&url)
+            .bearer_auth(access_token)
+            .json(&payload)
+            .send()
+            .await
+            .map_err(|e| ApiError::Network(e.to_string()))?;
+        let status = resp.status();
+        let body = resp.text().await.map_err(|e| ApiError::Network(e.to_string()))?;
+        if !status.is_success() {
+            return Err(classify_http_status(status, body));
+        }
+
+        let entry: GoogleCalendarEntry =
+            serde_json::from_str(&body).map_err(|e| ApiError::Parse(e.to_string()))?;
+        let now_iso = Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string();
+        Ok(parse_google_calendar_entry(entry, AccessRole::Owner, now_iso))
+    }
+
+    pub async fn patch_calendar_list_entry(
+        &self,
+        access_token: &str,
+        calendar_id: &str,
+        patch: &CalendarListPatch,
+    ) -> Result<CalendarRecord, ApiError> {
+        let mut url = url::Url::parse(&format!(
+            "{}/users/me/calendarList/{}",
+            self.base_url,
+            urlencoding_segment(calendar_id)
+        ))
+        .map_err(|e| ApiError::Parse(e.to_string()))?;
+
+        let use_rgb = patch.color_id.is_none()
+            && (patch.background_color.is_some() || patch.foreground_color.is_some());
+        if use_rgb {
+            url.query_pairs_mut().append_pair("colorRgbFormat", "true");
+        }
+
+        let mut payload = json!({});
+        if let Some(so) = &patch.summary_override {
+            payload["summaryOverride"] = json!(so);
+        }
+        if let Some(cid) = &patch.color_id {
+            payload["colorId"] = json!(cid);
+        } else if use_rgb {
+            if let Some(bg) = &patch.background_color {
+                payload["backgroundColor"] = json!(bg);
+            }
+            if let Some(fg) = &patch.foreground_color {
+                payload["foregroundColor"] = json!(fg);
+            }
+        }
+        if let Some(rules) = &patch.default_reminders {
+            let reminders: Vec<GoogleReminderDto> = rules
+                .iter()
+                .map(|r| GoogleReminderDto {
+                    method: match r.method {
+                        ReminderMethod::Popup => "popup".to_string(),
+                        ReminderMethod::Email => "email".to_string(),
+                    },
+                    minutes: r.minutes,
+                })
+                .collect();
+            payload["defaultReminders"] = json!(reminders);
+        }
+
+        let resp = self
+            .http
+            .patch(url)
+            .bearer_auth(access_token)
+            .json(&payload)
+            .send()
+            .await
+            .map_err(|e| ApiError::Network(e.to_string()))?;
+        let status = resp.status();
+        let body = resp.text().await.map_err(|e| ApiError::Network(e.to_string()))?;
+        if !status.is_success() {
+            return Err(classify_http_status(status, body));
+        }
+
+        let entry: GoogleCalendarEntry =
+            serde_json::from_str(&body).map_err(|e| ApiError::Parse(e.to_string()))?;
+        let now_iso = Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string();
+        Ok(parse_google_calendar_entry(entry, AccessRole::Reader, now_iso))
+    }
+
+    pub async fn delete_calendar(
+        &self,
+        access_token: &str,
+        calendar_id: &str,
+    ) -> Result<(), ApiError> {
+        let url = format!(
+            "{}/calendars/{}",
+            self.base_url,
+            urlencoding_segment(calendar_id)
+        );
+        let resp = self
+            .http
+            .delete(&url)
+            .bearer_auth(access_token)
+            .send()
+            .await
+            .map_err(|e| ApiError::Network(e.to_string()))?;
+        let status = resp.status();
+        if status.is_success() || matches!(status.as_u16(), 404 | 410) {
+            return Ok(());
+        }
+        let body = resp.text().await.map_err(|e| ApiError::Network(e.to_string()))?;
+        Err(classify_http_status(status, body))
+    }
+
+    pub async fn unsubscribe_calendar(
+        &self,
+        access_token: &str,
+        calendar_id: &str,
+    ) -> Result<(), ApiError> {
+        let url = format!(
+            "{}/users/me/calendarList/{}",
+            self.base_url,
+            urlencoding_segment(calendar_id)
+        );
+        let resp = self
+            .http
+            .delete(&url)
+            .bearer_auth(access_token)
+            .send()
+            .await
+            .map_err(|e| ApiError::Network(e.to_string()))?;
+        let status = resp.status();
+        if status.is_success() || matches!(status.as_u16(), 404 | 410) {
+            return Ok(());
+        }
+        let body = resp.text().await.map_err(|e| ApiError::Network(e.to_string()))?;
+        Err(classify_http_status(status, body))
     }
 
     pub async fn list_events(

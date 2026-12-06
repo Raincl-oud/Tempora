@@ -10,9 +10,9 @@ use crate::models::{AnimationMode, Language, TaskbarPlacement, TaskbarRenderMode
 impl Default for TaskbarRenderModel {
     fn default() -> Self {
         Self {
-            primary_text: "GCalender".to_string(),
+            primary_text: "Tempora".to_string(),
             secondary_text: String::new(),
-            tooltip: "GCalender".to_string(),
+            tooltip: "Tempora".to_string(),
             accent_hex: "#1A73E8".to_string(),
             is_live: false,
             is_urgent: false,
@@ -147,7 +147,7 @@ mod win_impl {
                 lpfnWndProc: Some(slot_wnd_proc),
                 hInstance: hinst.unwrap_or_default(),
                 hCursor: cursor,
-                lpszClassName: w!("GCalenderTaskbarSlotWnd"),
+                lpszClassName: w!("TemporaTaskbarSlotWnd"),
                 ..Default::default()
             };
             let _ = RegisterClassExW(&wc);
@@ -269,8 +269,8 @@ mod win_impl {
             let hwnd = match unsafe {
                 CreateWindowExW(
                     WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
-                    w!("GCalenderTaskbarSlotWnd"),
-                    w!("GCalender Taskbar"),
+                    w!("TemporaTaskbarSlotWnd"),
+                    w!("Tempora Taskbar"),
                     WS_POPUP,
                     0,
                     0,

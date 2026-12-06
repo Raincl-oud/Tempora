@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::Ordering;
 use std::sync::RwLock;
 use std::time::Duration;
@@ -15,13 +15,14 @@ use crate::google::auth::{
     KeyringStore, GOOGLE_TOKEN_ENDPOINT,
 };
 use crate::google::calendar_api::{
-    event_to_google_patch_json, ApiError, CalendarApiClient, GOOGLE_CALENDAR_API_BASE,
+    event_to_google_patch_json, ApiError, CalendarApiClient, CalendarListPatch,
+    GOOGLE_CALENDAR_API_BASE,
 };
 use crate::google::tasks_api::{TasksApiClient, GOOGLE_TASKS_API_BASE};
 use crate::models::{
-    AppError, AppErrorCode, CalendarRecord, ConflictEntityType, ConflictStatus, DataChangedPayload,
-    EntityRemappedPayload, EventRecord, Provenance, ReminderRule, SendUpdates, SyncStateKind,
-    SyncStatusDto, TaskRecord,
+    AccessRole, AppError, AppErrorCode, CalendarRecord, ConflictEntityType, ConflictStatus,
+    DataChangedPayload, EntityRemappedPayload, EventRecord, Provenance, ReminderRule, SendUpdates,
+    SyncStateKind, SyncStatusDto, TaskRecord,
 };
 use crate::recurrence::google_instance_id;
 use crate::state::{AppState, DesktopSignal, SyncSignal};
@@ -63,14 +64,8 @@ pub fn api_error_to_app_error(err: ApiError) -> AppError {
     }
 }
 
-fn is_remote_newer_or_equal(remote_updated: &str, local_updated: &str) -> bool {
-    match (
-        DateTime::parse_from_rfc3339(remote_updated),
-        DateTime::parse_from_rfc3339(local_updated),
-    ) {
-        (Ok(r), Ok(l)) => r.with_timezone(&Utc) >= l.with_timezone(&Utc),
-        _ => remote_updated >= local_updated,
-    }
+fn is_not_found_or_gone(err: &ApiError) -> bool {
+    matches!(err, ApiError::Client { status: 404, .. } | ApiError::Gone(_))
 }
 
 fn calendar_metadata_matches(a: &CalendarRecord, b: &CalendarRecord) -> bool {
@@ -96,8 +91,13 @@ pub fn upsert_remote_calendars_preserving_prefs(
         .map(|c| (c.id.clone(), c))
         .collect();
 
+    let mut remote_ids: HashSet<String> = HashSet::with_capacity(remote_cals.len());
     let mut changed = false;
     for mut rcal in remote_cals {
+        remote_ids.insert(rcal.id.clone());
+        if db.has_pending_queue_for_entity(SyncQueueEntity::Calendar, &rcal.id)? {
+            continue;
+        }
         if let Some(prev) = existing_cals.get(&rcal.id) {
             rcal.is_selected = prev.is_selected;
             rcal.all_day_default_reminders = prev.all_day_default_reminders.clone();
@@ -110,6 +110,26 @@ pub fn upsert_remote_calendars_preserving_prefs(
         db.upsert_calendar(&rcal)?;
         changed = true;
     }
+
+    // Reconcile remotely deleted/unsubscribed non-primary Google calendars when idle.
+    let now_iso = Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string();
+    for prev in existing_cals.values() {
+        if prev.provenance != Provenance::Google
+            || prev.id.starts_with("local_cal_")
+            || prev.is_primary
+            || remote_ids.contains(&prev.id)
+        {
+            continue;
+        }
+        if db.has_pending_queue_for_entity(SyncQueueEntity::Calendar, &prev.id)?
+            || db.has_pending_events_for_calendar(&prev.id)?
+        {
+            continue;
+        }
+        db.soft_delete_calendar(&prev.id, &now_iso)?;
+        changed = true;
+    }
+
     Ok(changed)
 }
 
@@ -186,7 +206,15 @@ impl SyncEngine {
                     };
                     self.db.mark_sync_op_in_flight(&op.id)?;
 
-                    match self.execute_single_op(access_token, &op, now).await {
+                    let result = match self.execute_single_op(access_token, &op, now, false).await {
+                        Err(ApiError::Conflict { status, body }) => {
+                            self.handle_push_conflict(access_token, &op, status, &body, now)
+                                .await
+                        }
+                        other => other,
+                    };
+
+                    match result {
                         Ok(OpOutcome::Completed(mut remaps)) => {
                             self.db.delete_sync_op(&op.id)?;
                             outcome.executed_any = true;
@@ -196,13 +224,6 @@ impl SyncEngine {
                         Ok(OpOutcome::Deferred) => {
                             self.db.mark_sync_op_pending(&op.id)?;
                             break;
-                        }
-                        Err(ApiError::Conflict { status, body }) => {
-                            self.handle_push_conflict(access_token, &op, status, &body, now)
-                                .await?;
-                            self.db.delete_sync_op(&op.id)?;
-                            outcome.executed_any = true;
-                            progressed_this_pass = true;
                         }
                         Err(ApiError::Unauthorized(msg)) => {
                             let retry_at = (now + ChronoDuration::seconds(BACKOFF_SECS[0]))
@@ -371,6 +392,175 @@ impl SyncEngine {
         Ok(())
     }
 
+    async fn recreate_event_from_op(
+        &self,
+        access_token: &str,
+        cal_id: &str,
+        op: &SyncQueueOp,
+        current_local_id: &str,
+        payload: &Value,
+        create_meet: bool,
+        send_updates: Option<SendUpdates>,
+        remaps: &mut Vec<EntityRemappedPayload>,
+    ) -> Result<(), ApiError> {
+        let local_including_del = self
+            .db
+            .get_event_including_deleted(current_local_id)
+            .map_err(|e| ApiError::Parse(e.message))?;
+        if local_including_del
+            .as_ref()
+            .is_some_and(|e| e.deleted_at.is_some())
+        {
+            return Ok(());
+        }
+
+        let mut ev_to_create: EventRecord = local_including_del
+            .or_else(|| {
+                payload
+                    .get("event")
+                    .and_then(|v| serde_json::from_value(v.clone()).ok())
+            })
+            .ok_or_else(|| ApiError::Parse("Missing local event for 404 recreate".to_string()))?;
+
+        if op.action == SyncQueueAction::Rsvp {
+            if let Some(atts_val) = payload.get("attendees") {
+                if let Ok(atts) = serde_json::from_value(atts_val.clone()) {
+                    ev_to_create.attendees = atts;
+                }
+            }
+        }
+
+        ev_to_create.calendar_id = cal_id.to_string();
+        ev_to_create.etag = None;
+        if ev_to_create.recurring_event_id.is_some() {
+            ev_to_create.recurring_event_id = None;
+            ev_to_create.original_start_time = None;
+        }
+
+        let remote_ev = self
+            .cal_api
+            .create_event(access_token, cal_id, &ev_to_create, create_meet, send_updates)
+            .await?;
+
+        self.finish_remote_event_create(
+            access_token,
+            cal_id,
+            op,
+            current_local_id,
+            send_updates,
+            remote_ev,
+            remaps,
+        )
+        .await?;
+        Ok(())
+    }
+
+    async fn create_and_configure_calendar(
+        &self,
+        access_token: &str,
+        old_id: &str,
+        cal: &CalendarRecord,
+        remaps: &mut Vec<EntityRemappedPayload>,
+    ) -> Result<(), ApiError> {
+        let created = self
+            .cal_api
+            .create_calendar(access_token, &cal.summary, &cal.description, &cal.time_zone)
+            .await?;
+
+        self.db
+            .remap_calendar_id(old_id, &created.id)
+            .map_err(|e| ApiError::Parse(e.message))?;
+        remaps.push(EntityRemappedPayload {
+            entity_type: "calendar".to_string(),
+            old_id: old_id.to_string(),
+            new_id: created.id.clone(),
+            calendar_id: Some(created.id.clone()),
+        });
+
+        let post_remap_local = self
+            .db
+            .get_calendar_including_deleted(&created.id)
+            .map_err(|e| ApiError::Parse(e.message))?;
+        if post_remap_local
+            .as_ref()
+            .is_some_and(|c| c.deleted_at.is_some())
+        {
+            self.cal_api
+                .delete_calendar(access_token, &created.id)
+                .await?;
+            return Ok(());
+        }
+
+        self.apply_calendar_list_settings_after_create(access_token, &created, cal)
+            .await
+    }
+
+    async fn apply_calendar_list_settings_after_create(
+        &self,
+        access_token: &str,
+        created: &CalendarRecord,
+        cal: &CalendarRecord,
+    ) -> Result<(), ApiError> {
+        let list_patch = CalendarListPatch {
+            summary_override: None,
+            color_id: cal.color_id.clone(),
+            background_color: if cal.color_id.is_none() {
+                Some(cal.background_color.clone())
+            } else {
+                None
+            },
+            foreground_color: if cal.color_id.is_none() {
+                Some(cal.foreground_color.clone())
+            } else {
+                None
+            },
+            default_reminders: Some(cal.default_reminders.clone()),
+        };
+
+        match self
+            .cal_api
+            .patch_calendar_list_entry(access_token, &created.id, &list_patch)
+            .await
+        {
+            Ok(patched) => {
+                let _ = self.db.merge_remote_calendar_etag(
+                    &created.id,
+                    patched.etag.as_deref().or(created.etag.as_deref()),
+                );
+            }
+            Err(ApiError::Unauthorized(m)) => return Err(ApiError::Unauthorized(m)),
+            Err(_) => {
+                // Queue follow-up patch so color/reminders retry without duplicating POST /calendars.
+                let _ = self.db.enqueue_sync_ops(&[NewSyncQueueOp {
+                    txn_group_id: Uuid::new_v4().to_string(),
+                    step_index: 0,
+                    entity_type: SyncQueueEntity::Calendar,
+                    entity_id: created.id.clone(),
+                    action: SyncQueueAction::Patch,
+                    payload_json: json!({
+                        "accessRole": AccessRole::Owner.as_str(),
+                        "colorId": cal.color_id,
+                        "backgroundColor": cal.background_color,
+                        "foregroundColor": cal.foreground_color,
+                        "defaultReminders": cal.default_reminders,
+                    })
+                    .to_string(),
+                }]);
+            }
+        }
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn is_unpushed_local_event(&self, event_id: &str) -> Result<bool, ApiError> {
+        if !event_id.starts_with("local_") {
+            return Ok(false);
+        }
+        self.db
+            .has_pending_create_for_entity(SyncQueueEntity::Event, event_id)
+            .map_err(|e| ApiError::Parse(e.message))
+    }
+
     async fn patch_instance_with_fallback(
         &self,
         access_token: &str,
@@ -383,8 +573,11 @@ impl SyncEngine {
         create_meet: bool,
         send_updates: Option<SendUpdates>,
         master_and_orig: Option<(&str, &str)>,
-    ) -> Result<EventRecord, ApiError> {
-        let res = self
+        op: &SyncQueueOp,
+        payload: &Value,
+        remaps: &mut Vec<EntityRemappedPayload>,
+    ) -> Result<Option<EventRecord>, ApiError> {
+        let first_res = self
             .cal_api
             .patch_event_json(
                 access_token,
@@ -398,16 +591,42 @@ impl SyncEngine {
             )
             .await;
 
+        let res = match first_res {
+            Err(ApiError::Conflict { .. }) if expected_etag.is_some() => {
+                // Silent force-push on 409/412 ETag mismatch (Tempora wins on local edit).
+                self.cal_api
+                    .patch_event_json(
+                        access_token,
+                        cal_id,
+                        target_id,
+                        tz,
+                        patch_body,
+                        None,
+                        create_meet,
+                        send_updates,
+                    )
+                    .await
+            }
+            other => other,
+        };
+
         let remote_ev = match res {
             Ok(ev) => ev,
-            Err(ApiError::Client { status: 404, .. }) => {
+            Err(ref err) if is_not_found_or_gone(err) => {
+                let mut found_remote: Option<EventRecord> = None;
                 if let Some((master_id, orig_start)) = master_and_orig {
-                    if let Some(real_id) = self
+                    let instance_id = match self
                         .cal_api
                         .find_instance_id(access_token, cal_id, master_id, orig_start)
-                        .await?
+                        .await
                     {
-                        self.cal_api
+                        Ok(id) => id,
+                        Err(ref e) if is_not_found_or_gone(e) => None,
+                        Err(e) => return Err(e),
+                    };
+                    if let Some(real_id) = instance_id {
+                        match self
+                            .cal_api
                             .patch_event_json(
                                 access_token,
                                 cal_id,
@@ -418,18 +637,29 @@ impl SyncEngine {
                                 create_meet,
                                 send_updates,
                             )
-                            .await?
-                    } else {
-                        return Err(ApiError::Client {
-                            status: 404,
-                            body: "Instance not found".to_string(),
-                        });
+                            .await
+                        {
+                            Ok(ev) => found_remote = Some(ev),
+                            Err(ref e) if is_not_found_or_gone(e) => {}
+                            Err(e) => return Err(e),
+                        }
                     }
+                }
+                if let Some(ev) = found_remote {
+                    ev
                 } else {
-                    return Err(ApiError::Client {
-                        status: 404,
-                        body: "Event not found".to_string(),
-                    });
+                    self.recreate_event_from_op(
+                        access_token,
+                        cal_id,
+                        op,
+                        current_local_id,
+                        payload,
+                        create_meet,
+                        send_updates,
+                        remaps,
+                    )
+                    .await?;
+                    return Ok(None);
                 }
             }
             Err(e) => return Err(e),
@@ -440,7 +670,7 @@ impl SyncEngine {
                 .remap_event_id(current_local_id, &remote_ev.id)
                 .map_err(|e| ApiError::Parse(e.message))?;
         }
-        Ok(remote_ev)
+        Ok(Some(remote_ev))
     }
 
     async fn execute_single_op(
@@ -448,6 +678,7 @@ impl SyncEngine {
         access_token: &str,
         op: &SyncQueueOp,
         _now: DateTime<Utc>,
+        force_no_etag: bool,
     ) -> Result<OpOutcome, ApiError> {
         let payload: Value =
             serde_json::from_str(&op.payload_json).map_err(|e| ApiError::Parse(e.to_string()))?;
@@ -455,21 +686,295 @@ impl SyncEngine {
 
         match op.entity_type {
             SyncQueueEntity::Calendar => {
-                if op.action == SyncQueueAction::Patch {
-                    let reminders: Vec<ReminderRule> = payload
-                        .get("defaultReminders")
-                        .and_then(|v| serde_json::from_value(v.clone()).ok())
-                        .unwrap_or_default();
-                    self.cal_api
-                        .patch_calendar_list_reminders(access_token, &op.entity_id, &reminders)
-                        .await?;
+                let effective_id = self.db.resolve_calendar_id(&op.entity_id);
+                match op.action {
+                    SyncQueueAction::Create => {
+                        let local_cal = self
+                            .db
+                            .get_calendar_including_deleted(&effective_id)
+                            .map_err(|e| ApiError::Parse(e.message))?;
+                        if local_cal.as_ref().is_some_and(|c| c.deleted_at.is_some()) {
+                            return Ok(OpOutcome::Completed(remaps));
+                        }
+                        let cal: CalendarRecord = local_cal
+                            .or_else(|| {
+                                payload
+                                    .get("calendar")
+                                    .and_then(|v| serde_json::from_value(v.clone()).ok())
+                            })
+                            .ok_or_else(|| {
+                                ApiError::Parse("Missing calendar for create op".to_string())
+                            })?;
+
+                        if effective_id.starts_with("local_cal_") {
+                            self.create_and_configure_calendar(
+                                access_token,
+                                &effective_id,
+                                &cal,
+                                &mut remaps,
+                            )
+                            .await?;
+                        } else {
+                            self.apply_calendar_list_settings_after_create(
+                                access_token,
+                                &cal,
+                                &cal,
+                            )
+                            .await?;
+                        }
+                    }
+                    SyncQueueAction::Patch | SyncQueueAction::Update => {
+                        let local_cal = self
+                            .db
+                            .get_calendar_including_deleted(&effective_id)
+                            .map_err(|e| ApiError::Parse(e.message))?;
+                        if effective_id.starts_with("local_cal_") {
+                            if self
+                                .db
+                                .has_pending_create_for_entity(
+                                    SyncQueueEntity::Calendar,
+                                    &effective_id,
+                                )
+                                .map_err(|e| ApiError::Parse(e.message))?
+                            {
+                                return Ok(OpOutcome::Deferred);
+                            }
+                            if local_cal.as_ref().is_some_and(|c| c.deleted_at.is_some()) {
+                                return Ok(OpOutcome::Completed(remaps));
+                            }
+                            let cal_for_create: CalendarRecord = local_cal
+                                .or_else(|| {
+                                    payload
+                                        .get("calendar")
+                                        .and_then(|v| serde_json::from_value(v.clone()).ok())
+                                })
+                                .ok_or_else(|| {
+                                    ApiError::Parse(
+                                        "Missing calendar for deferred create".to_string(),
+                                    )
+                                })?;
+                            self.create_and_configure_calendar(
+                                access_token,
+                                &effective_id,
+                                &cal_for_create,
+                                &mut remaps,
+                            )
+                            .await?;
+                            return Ok(OpOutcome::Completed(remaps));
+                        }
+
+                        if local_cal.as_ref().is_some_and(|c| c.deleted_at.is_some()) {
+                            return Ok(OpOutcome::Completed(remaps));
+                        }
+
+                        let access_role = local_cal
+                            .as_ref()
+                            .map(|c| c.access_role)
+                            .or_else(|| {
+                                payload
+                                    .get("accessRole")
+                                    .and_then(|v| v.as_str())
+                                    .map(AccessRole::from_db)
+                            })
+                            .unwrap_or(AccessRole::Owner);
+
+                        let summary = payload.get("summary").and_then(|v| v.as_str());
+                        let description = payload.get("description").and_then(|v| v.as_str());
+                        let has_color_change = payload.get("colorId").is_some()
+                            || payload.get("backgroundColor").is_some()
+                            || payload.get("foregroundColor").is_some();
+                        let color_id = payload
+                            .get("colorId")
+                            .and_then(|v| v.as_str())
+                            .map(str::to_string);
+                        let background_color = payload
+                            .get("backgroundColor")
+                            .and_then(|v| v.as_str())
+                            .map(str::to_string);
+                        let foreground_color = payload
+                            .get("foregroundColor")
+                            .and_then(|v| v.as_str())
+                            .map(str::to_string);
+                        let default_reminders: Option<Vec<ReminderRule>> = payload
+                            .get("defaultReminders")
+                            .and_then(|v| serde_json::from_value(v.clone()).ok());
+
+                        let mut recreated = false;
+                        if access_role == AccessRole::Owner
+                            && (summary.is_some() || description.is_some())
+                        {
+                            match self
+                                .cal_api
+                                .patch_calendar_metadata(
+                                    access_token,
+                                    &effective_id,
+                                    summary,
+                                    description,
+                                    None,
+                                )
+                                .await
+                            {
+                                Ok(patched) => {
+                                    let _ = self
+                                        .db
+                                        .merge_remote_calendar_etag(&effective_id, patched.etag.as_deref());
+                                }
+                                Err(ref err) if is_not_found_or_gone(err) => {
+                                    if let Some(cal) = local_cal.as_ref().filter(|c| !c.is_primary) {
+                                        self.create_and_configure_calendar(
+                                            access_token,
+                                            &effective_id,
+                                            cal,
+                                            &mut remaps,
+                                        )
+                                        .await?;
+                                        recreated = true;
+                                    } else {
+                                        return Err(err.clone());
+                                    }
+                                }
+                                Err(e) => return Err(e),
+                            }
+                        }
+
+                        if !recreated
+                            && ((access_role != AccessRole::Owner && summary.is_some())
+                                || has_color_change
+                                || default_reminders.is_some())
+                        {
+                            let list_patch = CalendarListPatch {
+                                summary_override: if access_role != AccessRole::Owner {
+                                    summary.map(str::to_string)
+                                } else {
+                                    None
+                                },
+                                color_id: color_id.clone(),
+                                background_color: if color_id.is_none() && has_color_change {
+                                    background_color
+                                } else {
+                                    None
+                                },
+                                foreground_color: if color_id.is_none() && has_color_change {
+                                    foreground_color
+                                } else {
+                                    None
+                                },
+                                default_reminders,
+                            };
+                            match self
+                                .cal_api
+                                .patch_calendar_list_entry(access_token, &effective_id, &list_patch)
+                                .await
+                            {
+                                Ok(patched) => {
+                                    let _ = self
+                                        .db
+                                        .merge_remote_calendar_etag(&effective_id, patched.etag.as_deref());
+                                }
+                                Err(ref err) if is_not_found_or_gone(err) => {
+                                    if access_role == AccessRole::Owner {
+                                        if let Some(cal) =
+                                            local_cal.as_ref().filter(|c| !c.is_primary)
+                                        {
+                                            self.create_and_configure_calendar(
+                                                access_token,
+                                                &effective_id,
+                                                cal,
+                                                &mut remaps,
+                                            )
+                                            .await?;
+                                        } else {
+                                            return Err(err.clone());
+                                        }
+                                    } else {
+                                        let now_iso =
+                                            Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string();
+                                        let _ = self.db.soft_delete_calendar(&effective_id, &now_iso);
+                                    }
+                                }
+                                Err(e) => return Err(e),
+                            }
+                        }
+                    }
+                    SyncQueueAction::Delete => {
+                        if effective_id == "primary" {
+                            return Ok(OpOutcome::Completed(remaps));
+                        }
+                        if effective_id.starts_with("local_cal_") {
+                            if self
+                                .db
+                                .has_pending_create_for_entity(
+                                    SyncQueueEntity::Calendar,
+                                    &effective_id,
+                                )
+                                .map_err(|e| ApiError::Parse(e.message))?
+                            {
+                                let _ = self.db.delete_sync_ops_for_entity(
+                                    SyncQueueEntity::Calendar,
+                                    &effective_id,
+                                );
+                            }
+                            return Ok(OpOutcome::Completed(remaps));
+                        }
+                        let access_role = payload
+                            .get("accessRole")
+                            .and_then(|v| v.as_str())
+                            .map(AccessRole::from_db)
+                            .or_else(|| {
+                                self.db
+                                    .get_calendar_including_deleted(&effective_id)
+                                    .ok()
+                                    .flatten()
+                                    .map(|c| c.access_role)
+                            })
+                            .unwrap_or(AccessRole::Owner);
+
+                        if access_role == AccessRole::Owner {
+                            self.cal_api.delete_calendar(access_token, &effective_id).await?;
+                        } else {
+                            self.cal_api
+                                .unsubscribe_calendar(access_token, &effective_id)
+                                .await?;
+                        }
+                    }
+                    SyncQueueAction::Rsvp | SyncQueueAction::ReparentException => {}
                 }
             }
             SyncQueueEntity::Event => {
-                let cal_id = payload
+                let raw_cal_id = payload
                     .get("calendarId")
                     .and_then(|v| v.as_str())
                     .ok_or_else(|| ApiError::Parse("Missing calendarId in queue payload".to_string()))?;
+                let cal_id_owned = self.db.resolve_calendar_id(raw_cal_id);
+                let cal_id = cal_id_owned.as_str();
+                let source_cal_id_owned = payload
+                    .get("sourceCalendarId")
+                    .and_then(|v| v.as_str())
+                    .map(|s| self.db.resolve_calendar_id(s));
+
+                for check_cal in [Some(cal_id), source_cal_id_owned.as_deref()]
+                    .into_iter()
+                    .flatten()
+                {
+                    if check_cal.starts_with("local_cal_") {
+                        if self
+                            .db
+                            .has_pending_create_for_entity(SyncQueueEntity::Calendar, check_cal)
+                            .map_err(|e| ApiError::Parse(e.message))?
+                        {
+                            return Ok(OpOutcome::Deferred);
+                        }
+                        if self
+                            .db
+                            .get_calendar_including_deleted(check_cal)
+                            .map_err(|e| ApiError::Parse(e.message))?
+                            .is_some_and(|c| c.deleted_at.is_some())
+                        {
+                            return Ok(OpOutcome::Completed(remaps));
+                        }
+                    }
+                }
+
                 let send_updates = payload
                     .get("sendUpdates")
                     .and_then(|v| v.as_str())
@@ -478,15 +983,20 @@ impl SyncEngine {
                     .get("createMeet")
                     .and_then(|v| v.as_bool())
                     .unwrap_or(false);
-                let expected_etag = payload.get("expectedEtag").and_then(|v| v.as_str());
+                let expected_etag = if force_no_etag {
+                    None
+                } else {
+                    payload.get("expectedEtag").and_then(|v| v.as_str())
+                };
 
                 match op.action {
                     SyncQueueAction::Create => {
-                        let ev: EventRecord = payload
+                        let mut ev: EventRecord = payload
                             .get("event")
                             .and_then(|v| serde_json::from_value(v.clone()).ok())
                             .or_else(|| self.db.get_event(&op.entity_id).ok().flatten())
                             .ok_or_else(|| ApiError::Parse("Missing event for create op".to_string()))?;
+                        ev.calendar_id = cal_id.to_string();
 
                         let remote_ev = self
                             .cal_api
@@ -507,23 +1017,24 @@ impl SyncEngine {
                     SyncQueueAction::Patch | SyncQueueAction::Update => {
                         let effective_id = self.db.resolve_event_id(&op.entity_id);
                         let local_ev = self.db.get_event(&effective_id).ok().flatten();
-                        let master_and_orig = payload
+                        let resolved_master_id = payload
                             .get("masterId")
                             .and_then(|v| v.as_str())
+                            .map(|raw| self.db.resolve_event_id(raw));
+                        if let Some(ref master_id) = resolved_master_id {
+                            if self.is_unpushed_local_event(master_id)? {
+                                return Ok(OpOutcome::Deferred);
+                            }
+                        }
+                        let master_and_orig = resolved_master_id
+                            .as_deref()
                             .zip(payload.get("originalStartTime").and_then(|v| v.as_str()));
 
                         if effective_id.starts_with("local_") && master_and_orig.is_none() {
-                            if self
-                                .db
-                                .has_pending_create_for_entity(
-                                    SyncQueueEntity::Event,
-                                    &effective_id,
-                                )
-                                .map_err(|e| ApiError::Parse(e.message))?
-                            {
+                            if self.is_unpushed_local_event(&effective_id)? {
                                 return Ok(OpOutcome::Deferred);
                             }
-                            let ev_for_create: EventRecord = local_ev
+                            let mut ev_for_create: EventRecord = local_ev
                                 .clone()
                                 .or_else(|| {
                                     payload
@@ -533,6 +1044,7 @@ impl SyncEngine {
                                 .ok_or_else(|| {
                                     ApiError::Parse("Missing event for deferred create".to_string())
                                 })?;
+                            ev_for_create.calendar_id = cal_id.to_string();
                             let remote_ev = self
                                 .cal_api
                                 .create_event(
@@ -583,10 +1095,10 @@ impl SyncEngine {
                         };
 
                         let tz = self.resolve_event_tz(cal_id, local_ev.as_ref());
-                        let source_cal_id = payload.get("sourceCalendarId").and_then(|v| v.as_str());
-                        let moved = if let Some(src) = source_cal_id {
+                        let moved = if let Some(src) = source_cal_id_owned.as_deref() {
                             if src != cal_id {
-                                self.cal_api
+                                match self
+                                    .cal_api
                                     .move_event(
                                         access_token,
                                         src,
@@ -595,17 +1107,21 @@ impl SyncEngine {
                                         &tz,
                                         send_updates,
                                     )
-                                    .await?;
-                                true
+                                    .await
+                                {
+                                    Ok(_) => true,
+                                    Err(ref e) if is_not_found_or_gone(e) => false,
+                                    Err(e) => return Err(e),
+                                }
                             } else {
                                 false
                             }
                         } else {
                             false
                         };
-                        let effective_etag = if moved { None } else { expected_etag };
+                        let effective_etag = if moved || force_no_etag { None } else { expected_etag };
 
-                        let remote_ev = self
+                        if let Some(remote_ev) = self
                             .patch_instance_with_fallback(
                                 access_token,
                                 cal_id,
@@ -617,98 +1133,124 @@ impl SyncEngine {
                                 create_meet,
                                 send_updates,
                                 master_and_orig,
+                                op,
+                                &payload,
+                                &mut remaps,
                             )
-                            .await?;
-
-                        if effective_id != remote_ev.id {
-                            remaps.push(EntityRemappedPayload {
-                                entity_type: "event".to_string(),
-                                old_id: effective_id.clone(),
-                                new_id: remote_ev.id.clone(),
-                                calendar_id: Some(cal_id.to_string()),
-                            });
+                            .await?
+                        {
+                            if effective_id != remote_ev.id {
+                                remaps.push(EntityRemappedPayload {
+                                    entity_type: "event".to_string(),
+                                    old_id: effective_id.clone(),
+                                    new_id: remote_ev.id.clone(),
+                                    calendar_id: Some(cal_id.to_string()),
+                                });
+                            }
+                            self.persist_patched_remote_event(&op.id, effective_etag, remote_ev)?;
                         }
-
-                        self.persist_patched_remote_event(&op.id, effective_etag, remote_ev)?;
                     }
                     SyncQueueAction::ReparentException => {
-                        let master_id = payload
+                        let raw_master_id = payload
                             .get("masterId")
                             .and_then(|v| v.as_str())
                             .ok_or_else(|| ApiError::Parse("Missing masterId for reparent".to_string()))?;
+                        let master_id = self.db.resolve_event_id(raw_master_id);
+                        if self.is_unpushed_local_event(&master_id)? {
+                            return Ok(OpOutcome::Deferred);
+                        }
                         let orig_start = payload
                             .get("originalStartTime")
                             .and_then(|v| v.as_str())
                             .ok_or_else(|| ApiError::Parse("Missing originalStartTime".to_string()))?;
+                        let effective_id = self.db.resolve_event_id(&op.entity_id);
                         let mut ev: EventRecord = payload
                             .get("event")
                             .and_then(|v| serde_json::from_value(v.clone()).ok())
-                            .or_else(|| self.db.get_event(&op.entity_id).ok().flatten())
+                            .or_else(|| self.db.get_event(&effective_id).ok().flatten())
                             .ok_or_else(|| ApiError::Parse("Missing event for reparent".to_string()))?;
-                        ev.recurring_event_id = Some(master_id.to_string());
+                        ev.calendar_id = cal_id.to_string();
+                        ev.recurring_event_id = Some(master_id.clone());
                         ev.original_start_time = Some(orig_start.to_string());
 
                         // Patch the virtual instance on the NEW master (not POST with recurringEventId or old master's exception ID).
-                        let target_instance_id = google_instance_id(master_id, orig_start, ev.is_all_day);
+                        let target_instance_id = google_instance_id(&master_id, orig_start, ev.is_all_day);
                         let body = event_to_google_patch_json(&ev, create_meet);
-                        let remote_ev = self
+                        if let Some(remote_ev) = self
                             .patch_instance_with_fallback(
                                 access_token,
                                 cal_id,
                                 &target_instance_id,
-                                &op.entity_id,
+                                &effective_id,
                                 &ev.start_tz,
                                 &body,
                                 None,
                                 create_meet,
                                 send_updates,
-                                Some((master_id, orig_start)),
+                                Some((master_id.as_str(), orig_start)),
+                                op,
+                                &payload,
+                                &mut remaps,
                             )
-                            .await?;
-
-                        if op.entity_id != remote_ev.id {
-                            remaps.push(EntityRemappedPayload {
-                                entity_type: "event".to_string(),
-                                old_id: op.entity_id.clone(),
-                                new_id: remote_ev.id.clone(),
-                                calendar_id: Some(cal_id.to_string()),
-                            });
+                            .await?
+                        {
+                            if effective_id != remote_ev.id {
+                                remaps.push(EntityRemappedPayload {
+                                    entity_type: "event".to_string(),
+                                    old_id: effective_id.clone(),
+                                    new_id: remote_ev.id.clone(),
+                                    calendar_id: Some(cal_id.to_string()),
+                                });
+                            }
+                            self.persist_patched_remote_event(&op.id, None, remote_ev)?;
                         }
-
-                        self.persist_patched_remote_event(&op.id, None, remote_ev)?;
                     }
                     SyncQueueAction::Rsvp => {
+                        let effective_id = self.db.resolve_event_id(&op.entity_id);
                         let attendees = payload.get("attendees").cloned().unwrap_or_else(|| json!([]));
                         let patch_body = json!({ "attendees": attendees });
-                        let master_and_orig = payload
+                        let resolved_master_id = payload
                             .get("masterId")
                             .and_then(|v| v.as_str())
+                            .map(|raw| self.db.resolve_event_id(raw));
+                        if let Some(ref master_id) = resolved_master_id {
+                            if self.is_unpushed_local_event(master_id)? {
+                                return Ok(OpOutcome::Deferred);
+                            }
+                        }
+                        let master_and_orig = resolved_master_id
+                            .as_deref()
                             .zip(payload.get("originalStartTime").and_then(|v| v.as_str()));
-                        let local_ev = self.db.get_event(&op.entity_id).ok().flatten();
+                        let local_ev = self.db.get_event(&effective_id).ok().flatten();
                         let tz = self.resolve_event_tz(cal_id, local_ev.as_ref());
-                        let remote_ev = self
+                        if let Some(remote_ev) = self
                             .patch_instance_with_fallback(
                                 access_token,
                                 cal_id,
-                                &op.entity_id,
-                                &op.entity_id,
+                                &effective_id,
+                                &effective_id,
                                 &tz,
                                 &patch_body,
                                 None,
                                 false,
                                 None,
                                 master_and_orig,
+                                op,
+                                &payload,
+                                &mut remaps,
                             )
-                            .await?;
-                        if op.entity_id != remote_ev.id {
-                            remaps.push(EntityRemappedPayload {
-                                entity_type: "event".to_string(),
-                                old_id: op.entity_id.clone(),
-                                new_id: remote_ev.id.clone(),
-                                calendar_id: Some(cal_id.to_string()),
-                            });
+                            .await?
+                        {
+                            if effective_id != remote_ev.id {
+                                remaps.push(EntityRemappedPayload {
+                                    entity_type: "event".to_string(),
+                                    old_id: effective_id.clone(),
+                                    new_id: remote_ev.id.clone(),
+                                    calendar_id: Some(cal_id.to_string()),
+                                });
+                            }
+                            self.persist_patched_remote_event(&op.id, None, remote_ev)?;
                         }
-                        self.persist_patched_remote_event(&op.id, None, remote_ev)?;
                     }
                     SyncQueueAction::Delete => {
                         let effective_id = self.db.resolve_event_id(&op.entity_id);
@@ -799,16 +1341,46 @@ impl SyncEngine {
                             self.persist_synced_task(&op.id, &remote)?;
                             return Ok(OpOutcome::Completed(remaps));
                         }
+                        let local_including_del = self
+                            .db
+                            .get_task_including_deleted(&effective_id)
+                            .map_err(|e| ApiError::Parse(e.message))?;
+                        if local_including_del
+                            .as_ref()
+                            .is_some_and(|t| t.deleted_at.is_some())
+                        {
+                            return Ok(OpOutcome::Completed(remaps));
+                        }
                         let mut task: TaskRecord = payload
                             .get("task")
                             .and_then(|v| serde_json::from_value(v.clone()).ok())
-                            .or_else(|| self.db.get_task(&effective_id).ok().flatten())
+                            .or(local_including_del)
                             .ok_or_else(|| ApiError::Parse("Missing task for update".to_string()))?;
                         task.id = effective_id.clone();
-                        let remote = self
+                        let remote = match self
                             .tasks_api
                             .patch_task(access_token, tl_id, &effective_id, &task)
-                            .await?;
+                            .await
+                        {
+                            Ok(t) => t,
+                            Err(ref err) if is_not_found_or_gone(err) => {
+                                let recreated =
+                                    self.tasks_api.create_task(access_token, tl_id, &task).await?;
+                                if effective_id != recreated.id {
+                                    self.db
+                                        .remap_task_id(&effective_id, &recreated.id)
+                                        .map_err(|e| ApiError::Parse(e.message))?;
+                                    remaps.push(EntityRemappedPayload {
+                                        entity_type: "task".to_string(),
+                                        old_id: effective_id.clone(),
+                                        new_id: recreated.id.clone(),
+                                        calendar_id: Some(tl_id.to_string()),
+                                    });
+                                }
+                                recreated
+                            }
+                            Err(e) => return Err(e),
+                        };
                         self.persist_synced_task(&op.id, &remote)?;
                     }
                     SyncQueueAction::Delete => {
@@ -828,51 +1400,14 @@ impl SyncEngine {
         &self,
         access_token: &str,
         op: &SyncQueueOp,
-        status: u16,
+        _status: u16,
         _body: &str,
         now: DateTime<Utc>,
-    ) -> Result<(), AppError> {
-        if op.entity_type != SyncQueueEntity::Event {
-            return Ok(());
+    ) -> Result<OpOutcome, ApiError> {
+        match self.execute_single_op(access_token, op, now, true).await {
+            Err(ApiError::Conflict { status, body }) => Err(ApiError::Retryable { status, body }),
+            other => other,
         }
-        let payload: Value = serde_json::from_str(&op.payload_json).unwrap_or_else(|_| json!({}));
-        let cal_id = payload
-            .get("calendarId")
-            .and_then(|v| v.as_str())
-            .unwrap_or("primary");
-
-        let local_ev = self
-            .db
-            .get_event_including_deleted(&op.entity_id)?
-            .or_else(|| {
-                payload
-                    .get("event")
-                    .and_then(|v| serde_json::from_value::<EventRecord>(v.clone()).ok())
-            });
-
-        let tz = self.resolve_event_tz(cal_id, local_ev.as_ref());
-        if let Ok(remote_ev) = self
-            .cal_api
-            .get_event(access_token, cal_id, &op.entity_id, &tz)
-            .await
-        {
-            let local_json = local_ev
-                .as_ref()
-                .map(|e| serde_json::to_string(e).unwrap_or_default())
-                .unwrap_or_else(|| op.payload_json.clone());
-            let remote_json = serde_json::to_string(&remote_ev)?;
-            self.db.upsert_event(&remote_ev)?;
-            self.db.insert_conflict(
-                ConflictEntityType::Event,
-                &remote_ev.id,
-                &remote_ev.summary,
-                &local_json,
-                &remote_json,
-                &format!("HTTP {status} etag conflict (LWW applied)"),
-                now,
-            )?;
-        }
-        Ok(())
     }
 
     pub async fn pull_all(
@@ -972,29 +1507,13 @@ impl SyncEngine {
 pub fn apply_pulled_event_with_lww_check(
     db: &Db,
     remote_ev: EventRecord,
-    now: DateTime<Utc>,
+    _now: DateTime<Utc>,
 ) -> Result<bool, AppError> {
-    if db.has_pending_queue_for_entity(SyncQueueEntity::Event, &remote_ev.id)? {
-        if let Some(local_ev) = db.get_event_including_deleted(&remote_ev.id)? {
-            if is_remote_newer_or_equal(&remote_ev.updated_at, &local_ev.updated_at) {
-                let local_json = serde_json::to_string(&local_ev)?;
-                let remote_json = serde_json::to_string(&remote_ev)?;
-                db.delete_sync_txn_groups_for_entity(SyncQueueEntity::Event, &remote_ev.id)?;
-                db.upsert_event(&remote_ev)?;
-                db.insert_conflict(
-                    ConflictEntityType::Event,
-                    &remote_ev.id,
-                    &remote_ev.summary,
-                    &local_json,
-                    &remote_json,
-                    "Remote change superseded pending offline edit (LWW applied)",
-                    now,
-                )?;
-                return Ok(true);
-            }
-            // Local pending offline edit is newer than remote -> preserve local state and keep queue op!
-            return Ok(false);
-        }
+    let resolved_cal_id = db.resolve_calendar_id(&remote_ev.calendar_id);
+    if db.has_pending_queue_for_entity(SyncQueueEntity::Event, &remote_ev.id)?
+        || db.has_pending_queue_for_entity(SyncQueueEntity::Calendar, &resolved_cal_id)?
+    {
+        return Ok(false);
     }
     db.upsert_event(&remote_ev)?;
     Ok(true)
@@ -1003,28 +1522,10 @@ pub fn apply_pulled_event_with_lww_check(
 pub fn apply_pulled_task_with_lww_check(
     db: &Db,
     remote_task: TaskRecord,
-    now: DateTime<Utc>,
+    _now: DateTime<Utc>,
 ) -> Result<bool, AppError> {
     if db.has_pending_queue_for_entity(SyncQueueEntity::Task, &remote_task.id)? {
-        if let Some(local_task) = db.get_task_including_deleted(&remote_task.id)? {
-            if is_remote_newer_or_equal(&remote_task.updated_at, &local_task.updated_at) {
-                let local_json = serde_json::to_string(&local_task)?;
-                let remote_json = serde_json::to_string(&remote_task)?;
-                db.delete_sync_txn_groups_for_entity(SyncQueueEntity::Task, &remote_task.id)?;
-                db.upsert_task(&remote_task)?;
-                db.insert_conflict(
-                    ConflictEntityType::Task,
-                    &remote_task.id,
-                    &remote_task.title,
-                    &local_json,
-                    &remote_json,
-                    "Remote change superseded pending offline task edit (LWW applied)",
-                    now,
-                )?;
-                return Ok(true);
-            }
-            return Ok(false);
-        }
+        return Ok(false);
     }
     db.upsert_task(&remote_task)?;
     Ok(true)

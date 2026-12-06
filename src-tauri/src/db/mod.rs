@@ -14,6 +14,7 @@ pub use repo::{NewSyncQueueOp, SyncQueueAction, SyncQueueEntity, SyncQueueOp, Sy
 #[derive(Clone)]
 pub struct Db {
     pub conn: Arc<Mutex<Connection>>,
+    pub(crate) remapped_calendar_ids: Arc<Mutex<HashMap<String, String>>>,
     pub(crate) remapped_event_ids: Arc<Mutex<HashMap<String, String>>>,
     pub(crate) remapped_task_ids: Arc<Mutex<HashMap<String, String>>>,
 }
@@ -24,6 +25,7 @@ impl Db {
         migrations::run_migrations(&mut conn)?;
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
+            remapped_calendar_ids: Arc::new(Mutex::new(HashMap::new())),
             remapped_event_ids: Arc::new(Mutex::new(HashMap::new())),
             remapped_task_ids: Arc::new(Mutex::new(HashMap::new())),
         })
@@ -34,6 +36,7 @@ impl Db {
         migrations::run_migrations(&mut conn)?;
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
+            remapped_calendar_ids: Arc::new(Mutex::new(HashMap::new())),
             remapped_event_ids: Arc::new(Mutex::new(HashMap::new())),
             remapped_task_ids: Arc::new(Mutex::new(HashMap::new())),
         })

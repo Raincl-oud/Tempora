@@ -7,12 +7,34 @@ pub mod models;
 pub mod recurrence;
 pub mod state;
 
+use std::path::Path;
 use std::sync::atomic::Ordering;
 use tauri::{Manager, RunEvent};
 use tokio::sync::mpsc::unbounded_channel;
 
 use crate::db::Db;
 use crate::state::{AppState, DesktopSignal, SyncSignal};
+
+pub fn migrate_legacy_db_if_needed(new_app_data_dir: &Path, legacy_app_data_dir: &Path) {
+    let new_db = new_app_data_dir.join("tempora.db");
+    let legacy_db = legacy_app_data_dir.join("gcalender.db");
+    if new_db.exists() || !legacy_db.is_file() {
+        return;
+    }
+    if std::fs::create_dir_all(new_app_data_dir).is_err() {
+        return;
+    }
+    if std::fs::copy(&legacy_db, &new_db).is_err() {
+        return;
+    }
+    for suffix in ["-wal", "-shm"] {
+        let legacy_sidecar = legacy_app_data_dir.join(format!("gcalender.db{suffix}"));
+        if legacy_sidecar.is_file() {
+            let new_sidecar = new_app_data_dir.join(format!("tempora.db{suffix}"));
+            let _ = std::fs::copy(legacy_sidecar, new_sidecar);
+        }
+    }
+}
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -27,7 +49,11 @@ pub fn run() {
         .setup(|app| {
             let app_data_dir = app.path().app_data_dir()?;
             std::fs::create_dir_all(&app_data_dir)?;
-            let db_path = app_data_dir.join("gcalender.db");
+            if let Some(parent) = app_data_dir.parent() {
+                let legacy_app_data_dir = parent.join("com.gcalender.desktop");
+                migrate_legacy_db_if_needed(&app_data_dir, &legacy_app_data_dir);
+            }
+            let db_path = app_data_dir.join("tempora.db");
             let db = Db::open(&db_path).map_err(|e| std::io::Error::other(e.to_string()))?;
             let _ = db.ensure_demo_seed_if_empty(chrono::Utc::now());
 
@@ -51,7 +77,9 @@ pub fn run() {
             commands::core::update_event,
             commands::core::delete_event,
             commands::core::rsvp_event,
+            commands::core::create_calendar,
             commands::core::update_calendar,
+            commands::core::delete_calendar,
             commands::core::list_task_lists,
             commands::core::list_tasks,
             commands::core::create_task,
@@ -79,7 +107,7 @@ pub fn run() {
 
     let app = builder
         .build(tauri::generate_context!())
-        .expect("error while building GCalender application");
+        .expect("error while building Tempora application");
 
     app.run(|app_handle, event| {
         if let RunEvent::ExitRequested { code, api, .. } = event {

@@ -10,7 +10,7 @@ use crate::i18n::strings_for;
 use crate::models::{AppError, Language, WindowKind};
 use crate::state::{AppState, SyncSignal};
 
-pub const TRAY_ID: &str = "gcalender-tray";
+pub const TRAY_ID: &str = "tempora-tray";
 const MENU_OPEN: &str = "tray_open";
 const MENU_QUICKADD: &str = "tray_quickadd";
 const MENU_SYNC: &str = "tray_sync";
@@ -36,7 +36,7 @@ pub fn init_tray(app: &AppHandle, lang: Language, shortcut: &str) -> Result<(), 
 
     let mut builder = TrayIconBuilder::with_id(TRAY_ID)
         .menu(&menu)
-        .tooltip("GCalender")
+        .tooltip("Tempora")
         .show_menu_on_left_click(false)
         .on_menu_event(|app_handle, event| match event.id().as_ref() {
             MENU_OPEN => {

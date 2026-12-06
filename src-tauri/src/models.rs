@@ -887,10 +887,118 @@ pub struct UpdateEventInput {
     pub transparency: Option<String>,
 }
 
+pub const GOOGLE_CALENDAR_COLORS: [(&str, &str, &str); 24] = [
+    ("1", "#AC725E", "#FFFFFF"),
+    ("2", "#D06B64", "#FFFFFF"),
+    ("3", "#F83A22", "#FFFFFF"),
+    ("4", "#FA573C", "#FFFFFF"),
+    ("5", "#FF7537", "#FFFFFF"),
+    ("6", "#FFAD46", "#1D1D1D"),
+    ("7", "#42D692", "#1D1D1D"),
+    ("8", "#16A765", "#FFFFFF"),
+    ("9", "#7BD148", "#1D1D1D"),
+    ("10", "#B3DC6C", "#1D1D1D"),
+    ("11", "#FBE983", "#1D1D1D"),
+    ("12", "#FAD165", "#1D1D1D"),
+    ("13", "#92E1C0", "#1D1D1D"),
+    ("14", "#9FE1E7", "#1D1D1D"),
+    ("15", "#9FC6E7", "#1D1D1D"),
+    ("16", "#4986E7", "#FFFFFF"),
+    ("17", "#9A9CFF", "#1D1D1D"),
+    ("18", "#B99AFF", "#1D1D1D"),
+    ("19", "#C2C2C2", "#1D1D1D"),
+    ("20", "#CABDBF", "#1D1D1D"),
+    ("21", "#CCA6AC", "#1D1D1D"),
+    ("22", "#F691B2", "#1D1D1D"),
+    ("23", "#CD74E6", "#FFFFFF"),
+    ("24", "#A47AE2", "#FFFFFF"),
+];
+
+pub fn get_google_calendar_color(color_id: &str) -> Option<(&'static str, &'static str)> {
+    GOOGLE_CALENDAR_COLORS
+        .iter()
+        .find(|(id, _, _)| *id == color_id)
+        .map(|(_, bg, fg)| (*bg, *fg))
+}
+
+pub fn auto_contrast_foreground(hex: &str) -> &'static str {
+    let clean = hex.trim().trim_start_matches('#');
+    if clean.len() == 6 {
+        if let (Ok(r), Ok(g), Ok(b)) = (
+            u8::from_str_radix(&clean[0..2], 16),
+            u8::from_str_radix(&clean[2..4], 16),
+            u8::from_str_radix(&clean[4..6], 16),
+        ) {
+            let lin = |c: u8| {
+                let s = f64::from(c) / 255.0;
+                if s <= 0.03928 {
+                    s / 12.92
+                } else {
+                    ((s + 0.055) / 1.055).powf(2.4)
+                }
+            };
+            let lum = 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b);
+            return if lum > 0.35 { "#1D1D1D" } else { "#FFFFFF" };
+        }
+    }
+    "#FFFFFF"
+}
+
+/// Resolves Google `calendarList` colorId ("1".."24") and background/foreground hex pair.
+pub fn resolve_calendar_color(
+    color_id: Option<&str>,
+    background_color: Option<&str>,
+    foreground_color: Option<&str>,
+) -> (Option<String>, String, String) {
+    let clean_bg = background_color
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let clean_fg = foreground_color
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+
+    if let Some(cid) = color_id.map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some((canon_bg, canon_fg)) = get_google_calendar_color(cid) {
+            let bg = clean_bg.unwrap_or_else(|| canon_bg.to_string());
+            let fg = clean_fg.unwrap_or_else(|| canon_fg.to_string());
+            return (Some(cid.to_string()), bg, fg);
+        }
+    }
+
+    if let Some(bg) = clean_bg {
+        let fg = clean_fg.unwrap_or_else(|| auto_contrast_foreground(&bg).to_string());
+        return (None, bg, fg);
+    }
+
+    (
+        Some("16".to_string()),
+        "#4986E7".to_string(),
+        clean_fg.unwrap_or_else(|| "#FFFFFF".to_string()),
+    )
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateCalendarInput {
+    pub summary: String,
+    pub description: Option<String>,
+    pub color_id: Option<String>,
+    pub background_color: Option<String>,
+    pub foreground_color: Option<String>,
+    pub time_zone: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UpdateCalendarInput {
     pub calendar_id: String,
+    pub summary: Option<String>,
+    pub description: Option<String>,
+    pub color_id: Option<String>,
+    pub background_color: Option<String>,
+    pub foreground_color: Option<String>,
     pub is_selected: Option<bool>,
     pub default_reminders: Option<Vec<ReminderRule>>,
     pub all_day_default_reminders: Option<Vec<ReminderRule>>,

@@ -28,7 +28,8 @@ fn extract_http_url_from_location(location: &str) -> Option<String> {
 pub fn handle_args(app: &AppHandle, argv: &[String]) {
     for raw in argv {
         let cleaned = raw.trim().trim_matches('"');
-        if cleaned.to_ascii_lowercase().starts_with("gcalender://") {
+        let lower = cleaned.to_ascii_lowercase();
+        if lower.starts_with("tempora://") || lower.starts_with("gcalender://") {
             handle_uri(app, cleaned);
         }
     }

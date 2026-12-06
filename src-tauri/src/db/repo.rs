@@ -359,6 +359,10 @@ impl Db {
         self.conn.lock().map_err(|_| AppError::db("DB mutex poisoned"))
     }
 
+    pub fn resolve_calendar_id(&self, id: &str) -> String {
+        resolve_remapped_id(&self.remapped_calendar_ids, id)
+    }
+
     pub fn resolve_event_id(&self, id: &str) -> String {
         resolve_remapped_id(&self.remapped_event_ids, id)
     }
@@ -435,54 +439,200 @@ impl Db {
         Ok(cal)
     }
 
+    pub fn get_calendar_including_deleted(&self, id: &str) -> Result<Option<CalendarRecord>, AppError> {
+        let conn = self.lock_conn()?;
+        let cal = conn
+            .query_row(
+                "SELECT * FROM calendars WHERE id = ?1",
+                params![id],
+                map_calendar_row,
+            )
+            .optional()?;
+        Ok(cal)
+    }
+
     pub fn upsert_calendar(&self, cal: &CalendarRecord) -> Result<(), AppError> {
         let conn = self.lock_conn()?;
-        let default_json = serde_json::to_string(&cal.default_reminders)?;
-        let all_day_json = serde_json::to_string(&cal.all_day_default_reminders)?;
+        upsert_calendar_conn(&conn, cal)
+    }
+
+    pub fn merge_remote_calendar_etag(
+        &self,
+        calendar_id: &str,
+        etag: Option<&str>,
+    ) -> Result<(), AppError> {
+        let conn = self.lock_conn()?;
         conn.execute(
-            "INSERT INTO calendars (
-                id, summary, description, time_zone, color_id, background_color, foreground_color,
-                access_role, is_primary, is_selected, default_reminders_json, all_day_default_reminders_json,
-                sync_token, etag, provenance, updated_at, deleted_at
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)
-             ON CONFLICT(id) DO UPDATE SET
-                summary = excluded.summary,
-                description = excluded.description,
-                time_zone = excluded.time_zone,
-                color_id = excluded.color_id,
-                background_color = excluded.background_color,
-                foreground_color = excluded.foreground_color,
-                access_role = excluded.access_role,
-                is_primary = excluded.is_primary,
-                is_selected = excluded.is_selected,
-                default_reminders_json = excluded.default_reminders_json,
-                all_day_default_reminders_json = excluded.all_day_default_reminders_json,
-                sync_token = excluded.sync_token,
-                etag = excluded.etag,
-                provenance = excluded.provenance,
-                updated_at = excluded.updated_at,
-                deleted_at = excluded.deleted_at",
-            params![
-                cal.id,
-                cal.summary,
-                cal.description,
-                cal.time_zone,
-                cal.color_id,
-                cal.background_color,
-                cal.foreground_color,
-                cal.access_role.as_str(),
-                i64::from(cal.is_primary),
-                i64::from(cal.is_selected),
-                default_json,
-                all_day_json,
-                cal.sync_token,
-                cal.etag,
-                cal.provenance.as_str(),
-                cal.updated_at,
-                cal.deleted_at,
-            ],
+            "UPDATE calendars SET etag = COALESCE(?2, etag), provenance = 'google' WHERE id = ?1",
+            params![calendar_id, etag],
         )?;
         Ok(())
+    }
+
+    pub fn soft_delete_calendar(&self, calendar_id: &str, deleted_at: &str) -> Result<(), AppError> {
+        let mut conn = self.lock_conn()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.execute(
+            "DELETE FROM fired_reminders WHERE event_id IN (SELECT id FROM events WHERE calendar_id = ?1)",
+            params![calendar_id],
+        )?;
+        tx.execute(
+            "DELETE FROM snoozed_reminders WHERE event_id IN (SELECT id FROM events WHERE calendar_id = ?1)",
+            params![calendar_id],
+        )?;
+        tx.execute(
+            "UPDATE events SET status = 'cancelled', deleted_at = ?2, updated_at = ?2 WHERE calendar_id = ?1 AND deleted_at IS NULL",
+            params![calendar_id, deleted_at],
+        )?;
+        tx.execute(
+            "UPDATE calendars SET deleted_at = ?2, updated_at = ?2 WHERE id = ?1",
+            params![calendar_id, deleted_at],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn has_pending_events_for_calendar(&self, calendar_id: &str) -> Result<bool, AppError> {
+        let conn = self.lock_conn()?;
+        let linked_in_events: Option<i64> = conn
+            .query_row(
+                "SELECT 1 FROM sync_queue sq
+                 JOIN events e ON e.id = sq.entity_id
+                 WHERE sq.entity_type = 'event'
+                   AND sq.status IN ('pending', 'in_flight', 'failed')
+                   AND e.calendar_id = ?1
+                 LIMIT 1",
+                params![calendar_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if linked_in_events.is_some() {
+            return Ok(true);
+        }
+
+        let mut stmt = conn.prepare(
+            "SELECT payload_json FROM sync_queue
+             WHERE entity_type = 'event'
+               AND status IN ('pending', 'in_flight', 'failed')",
+        )?;
+        let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+        for row in rows {
+            let raw = row?;
+            if !raw.contains(calendar_id) {
+                continue;
+            }
+            if let Ok(json) = serde_json::from_str::<serde_json::Value>(&raw) {
+                if payload_targets_calendar(&json, calendar_id, true) {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
+    }
+
+    pub fn delete_calendar_atomically(&self, calendar_id: &str) -> Result<CalendarRecord, AppError> {
+        let mut conn = self.lock_conn()?;
+        let cal_remap_snapshot = self
+            .remapped_calendar_ids
+            .lock()
+            .map_err(|_| AppError::db("Calendar remap mutex poisoned"))?
+            .clone();
+        let resolved_id = resolve_id_in_map(&cal_remap_snapshot, calendar_id);
+
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let cal = tx
+            .query_row(
+                "SELECT * FROM calendars WHERE id = ?1 AND deleted_at IS NULL",
+                params![&resolved_id],
+                map_calendar_row,
+            )
+            .optional()?
+            .ok_or_else(|| AppError::not_found("Calendar not found"))?;
+
+        if cal.is_primary {
+            return Err(AppError::forbidden("Primary calendar cannot be deleted"));
+        }
+
+        let now = now_utc_iso();
+        tx.execute(
+            "DELETE FROM fired_reminders WHERE event_id IN (SELECT id FROM events WHERE calendar_id = ?1)",
+            params![&resolved_id],
+        )?;
+        tx.execute(
+            "DELETE FROM snoozed_reminders WHERE event_id IN (SELECT id FROM events WHERE calendar_id = ?1)",
+            params![&resolved_id],
+        )?;
+
+        let mut txn_groups_to_delete: HashSet<String> = HashSet::new();
+        {
+            let mut stmt = tx.prepare(
+                "SELECT sq.txn_group_id, sq.entity_id, sq.payload_json,
+                        EXISTS(SELECT 1 FROM events e WHERE e.id = sq.entity_id AND e.calendar_id = ?1)
+                 FROM sync_queue sq
+                 WHERE sq.entity_type = 'event'",
+            )?;
+            let rows = stmt.query_map(params![&resolved_id], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, bool>(3)?,
+                ))
+            })?;
+            for row in rows {
+                let (grp_id, _eid, payload_raw, in_cal) = row?;
+                if in_cal {
+                    txn_groups_to_delete.insert(grp_id);
+                } else if payload_raw.contains(&resolved_id) {
+                    if let Ok(json) = serde_json::from_str::<serde_json::Value>(&payload_raw) {
+                        if payload_targets_calendar(&json, &resolved_id, false) {
+                            txn_groups_to_delete.insert(grp_id);
+                        }
+                    }
+                }
+            }
+        }
+        for grp_id in txn_groups_to_delete {
+            tx.execute(
+                "DELETE FROM sync_queue WHERE txn_group_id = ?1",
+                params![grp_id],
+            )?;
+        }
+
+        tx.execute(
+            "UPDATE events SET status = 'cancelled', deleted_at = ?2, updated_at = ?2
+             WHERE calendar_id = ?1 AND deleted_at IS NULL",
+            params![&resolved_id, &now],
+        )?;
+        tx.execute(
+            "UPDATE calendars SET deleted_at = ?2, updated_at = ?2 WHERE id = ?1",
+            params![&resolved_id, &now],
+        )?;
+        tx.execute(
+            "DELETE FROM sync_queue WHERE entity_type = 'calendar' AND entity_id = ?1",
+            params![&resolved_id],
+        )?;
+
+        if cal.provenance == Provenance::Google && !resolved_id.starts_with("local_cal_") {
+            insert_sync_op_conn(
+                &tx,
+                &NewSyncQueueOp {
+                    txn_group_id: Uuid::new_v4().to_string(),
+                    step_index: 0,
+                    entity_type: SyncQueueEntity::Calendar,
+                    entity_id: resolved_id.clone(),
+                    action: SyncQueueAction::Delete,
+                    payload_json: serde_json::json!({
+                        "accessRole": cal.access_role.as_str(),
+                    })
+                    .to_string(),
+                },
+                &now,
+            )?;
+        }
+
+        tx.commit()?;
+        Ok(cal)
     }
 
     pub fn set_calendar_sync_token(&self, calendar_id: &str, sync_token: Option<&str>) -> Result<(), AppError> {
@@ -530,9 +680,14 @@ impl Db {
             .lock()
             .map_err(|_| AppError::db("Remap mutex poisoned"))?
             .clone();
+        let cal_remap_snapshot = self
+            .remapped_calendar_ids
+            .lock()
+            .map_err(|_| AppError::db("Calendar remap mutex poisoned"))?
+            .clone();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let now = now_utc_iso();
-        apply_split_plan_in_tx(&tx, &remap_snapshot, plan, &now)?;
+        apply_split_plan_in_tx(&tx, &remap_snapshot, &cal_remap_snapshot, plan, &now)?;
         tx.commit()?;
         Ok(())
     }
@@ -549,6 +704,11 @@ impl Db {
             .remapped_event_ids
             .lock()
             .map_err(|_| AppError::db("Event remap mutex poisoned"))?
+            .clone();
+        let cal_remap_snapshot = self
+            .remapped_calendar_ids
+            .lock()
+            .map_err(|_| AppError::db("Calendar remap mutex poisoned"))?
             .clone();
         let resolved_id = resolve_id_in_map(&remap_snapshot, event_id);
 
@@ -620,7 +780,7 @@ impl Db {
             send_updates,
             &now,
         )?;
-        apply_split_plan_in_tx(&tx, &remap_snapshot, &plan, &now)?;
+        apply_split_plan_in_tx(&tx, &remap_snapshot, &cal_remap_snapshot, &plan, &now)?;
 
         let effective_all = scope == EditScope::All
             || (target.rrule.is_none() && target.recurring_event_id.is_none());
@@ -1149,6 +1309,7 @@ impl Db {
         &self,
         target_cal_id: Option<&str>,
         target_tl_id: Option<&str>,
+        calendars: &[CalendarRecord],
         events: &[EventRecord],
         tasks: &[TaskRecord],
         queue_ops: &[NewSyncQueueOp],
@@ -1157,7 +1318,11 @@ impl Db {
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let now = now_utc_iso();
 
-        if !events.is_empty() && target_cal_id.is_none() {
+        let promoted_cal_ids: HashSet<&str> = calendars.iter().map(|c| c.id.as_str()).collect();
+        let needs_target_cal = events
+            .iter()
+            .any(|ev| !promoted_cal_ids.contains(ev.calendar_id.as_str()));
+        if needs_target_cal && target_cal_id.is_none() {
             return Err(AppError::not_found(
                 "No connected Google calendar found for migration",
             ));
@@ -1168,6 +1333,10 @@ impl Db {
             ));
         }
 
+        // Upsert promoted `local_cal_*` sub-calendars before events (FK) and before deleting remaining `local` calendars.
+        for cal in calendars {
+            upsert_calendar_conn(&tx, cal)?;
+        }
         for ev in events {
             upsert_event_conn(&tx, ev)?;
         }
@@ -1352,7 +1521,10 @@ impl Db {
         let conn = self.lock_conn()?;
         let exists: Option<i64> = conn
             .query_row(
-                "SELECT 1 FROM sync_queue WHERE entity_type = ?1 AND entity_id = ?2 LIMIT 1",
+                "SELECT 1 FROM sync_queue
+                 WHERE entity_type = ?1 AND entity_id = ?2
+                   AND status IN ('pending', 'in_flight', 'failed')
+                 LIMIT 1",
                 params![entity_type.as_str(), entity_id],
                 |r| r.get(0),
             )
@@ -1620,6 +1792,69 @@ impl Db {
     // Atomic ID Remapping
     // -------------------------------------------------------------------------
 
+    /// Atomically remaps a calendar ID while preserving child `events` against `ON DELETE CASCADE`.
+    pub fn remap_calendar_id(&self, old_id: &str, new_id: &str) -> Result<(), AppError> {
+        if old_id == new_id {
+            return Ok(());
+        }
+        let mut conn = self.lock_conn()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+
+        let old_cal = tx
+            .query_row(
+                "SELECT * FROM calendars WHERE id = ?1",
+                params![old_id],
+                map_calendar_row,
+            )
+            .optional()?;
+        let existing_new = tx
+            .query_row(
+                "SELECT * FROM calendars WHERE id = ?1",
+                params![new_id],
+                map_calendar_row,
+            )
+            .optional()?;
+
+        if let Some(mut cal) = old_cal {
+            cal.id = new_id.to_string();
+            cal.provenance = Provenance::Google;
+            if let Some(ex) = existing_new {
+                if cal.sync_token.is_none() {
+                    cal.sync_token = ex.sync_token;
+                    cal.has_sync_token = cal.sync_token.as_ref().is_some_and(|s| !s.is_empty());
+                }
+                if cal.etag.is_none() {
+                    cal.etag = ex.etag;
+                }
+            }
+            // Insert/update new parent row BEFORE re-pointing events and deleting old row.
+            upsert_calendar_conn(&tx, &cal)?;
+        }
+
+        tx.execute(
+            "UPDATE events SET calendar_id = ?2 WHERE calendar_id = ?1",
+            params![old_id, new_id],
+        )?;
+        // Safe: zero events reference old_id now, so ON DELETE CASCADE touches 0 rows.
+        tx.execute("DELETE FROM calendars WHERE id = ?1", params![old_id])?;
+
+        tx.execute(
+            "UPDATE sync_queue SET entity_id = ?2 WHERE entity_type = 'calendar' AND entity_id = ?1",
+            params![old_id, new_id],
+        )?;
+        rewrite_sync_queue_payloads_in_tx(&tx, old_id, new_id, None)?;
+        tx.execute(
+            "UPDATE sync_conflicts SET entity_id = ?2 WHERE entity_type = 'calendar' AND entity_id = ?1",
+            params![old_id, new_id],
+        )?;
+
+        tx.commit()?;
+        if let Ok(mut map) = self.remapped_calendar_ids.lock() {
+            map.insert(old_id.to_string(), new_id.to_string());
+        }
+        Ok(())
+    }
+
     pub fn remap_event_id(&self, old_id: &str, new_id: &str) -> Result<(), AppError> {
         if old_id == new_id {
             return Ok(());
@@ -1662,28 +1897,7 @@ impl Db {
             params![old_id, new_id],
         )?;
 
-        let queue_rows: Vec<(String, String)> = {
-            let mut stmt = tx.prepare("SELECT id, payload_json FROM sync_queue")?;
-            let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
-            let mut list = Vec::new();
-            for row in rows {
-                list.push(row?);
-            }
-            list
-        };
-        for (qid, payload_raw) in queue_rows {
-            if payload_raw.contains(old_id) {
-                if let Ok(mut json) = serde_json::from_str::<serde_json::Value>(&payload_raw) {
-                    if replace_json_id(&mut json, old_id, new_id) {
-                        let updated = serde_json::to_string(&json)?;
-                        tx.execute(
-                            "UPDATE sync_queue SET payload_json = ?2 WHERE id = ?1",
-                            params![qid, updated],
-                        )?;
-                    }
-                }
-            }
-        }
+        rewrite_sync_queue_payloads_in_tx(&tx, old_id, new_id, None)?;
 
         tx.execute(
             "UPDATE sync_conflicts SET entity_id = ?2 WHERE entity_type = 'event' AND entity_id = ?1",
@@ -1727,28 +1941,7 @@ impl Db {
             params![old_id, new_id],
         )?;
 
-        let queue_rows: Vec<(String, String)> = {
-            let mut stmt = tx.prepare("SELECT id, payload_json FROM sync_queue WHERE entity_type = 'task'")?;
-            let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
-            let mut list = Vec::new();
-            for row in rows {
-                list.push(row?);
-            }
-            list
-        };
-        for (qid, payload_raw) in queue_rows {
-            if payload_raw.contains(old_id) {
-                if let Ok(mut json) = serde_json::from_str::<serde_json::Value>(&payload_raw) {
-                    if replace_json_id(&mut json, old_id, new_id) {
-                        let updated = serde_json::to_string(&json)?;
-                        tx.execute(
-                            "UPDATE sync_queue SET payload_json = ?2 WHERE id = ?1",
-                            params![qid, updated],
-                        )?;
-                    }
-                }
-            }
-        }
+        rewrite_sync_queue_payloads_in_tx(&tx, old_id, new_id, Some("task"))?;
 
         tx.execute(
             "UPDATE sync_conflicts SET entity_id = ?2 WHERE entity_type = 'task' AND entity_id = ?1",
@@ -1880,6 +2073,24 @@ impl Db {
         Ok((events.max(0) as usize, tasks.max(0) as usize))
     }
 
+    pub fn list_local_subcalendars_for_migration(&self) -> Result<Vec<CalendarRecord>, AppError> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT * FROM calendars
+             WHERE provenance = 'local'
+               AND deleted_at IS NULL
+               AND id LIKE 'local_cal_%'
+               AND id != 'local_cal_migrating'
+             ORDER BY summary COLLATE NOCASE ASC",
+        )?;
+        let rows = stmt.query_map([], map_calendar_row)?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
     pub fn list_local_events_for_migration(&self) -> Result<Vec<EventRecord>, AppError> {
         let conn = self.lock_conn()?;
         let mut stmt = conn.prepare(
@@ -2008,9 +2219,117 @@ impl Db {
     }
 }
 
+fn payload_targets_calendar(
+    json: &serde_json::Value,
+    calendar_id: &str,
+    include_source: bool,
+) -> bool {
+    if json.get("calendarId").and_then(|v| v.as_str()) == Some(calendar_id) {
+        return true;
+    }
+    if include_source && json.get("sourceCalendarId").and_then(|v| v.as_str()) == Some(calendar_id) {
+        return true;
+    }
+    json.get("event")
+        .and_then(|ev| ev.get("calendarId"))
+        .and_then(|v| v.as_str())
+        == Some(calendar_id)
+}
+
+fn rewrite_sync_queue_payloads_in_tx(
+    tx: &rusqlite::Transaction<'_>,
+    old_id: &str,
+    new_id: &str,
+    entity_type_filter: Option<&str>,
+) -> Result<(), AppError> {
+    let queue_rows: Vec<(String, String)> = {
+        let sql = if entity_type_filter.is_some() {
+            "SELECT id, payload_json FROM sync_queue WHERE entity_type = ?1"
+        } else {
+            "SELECT id, payload_json FROM sync_queue"
+        };
+        let mut stmt = tx.prepare(sql)?;
+        let map_row = |r: &Row<'_>| Ok((r.get(0)?, r.get(1)?));
+        let rows = if let Some(et) = entity_type_filter {
+            stmt.query_map(params![et], map_row)?
+        } else {
+            stmt.query_map([], map_row)?
+        };
+        let mut list = Vec::new();
+        for row in rows {
+            list.push(row?);
+        }
+        list
+    };
+    for (qid, payload_raw) in queue_rows {
+        if payload_raw.contains(old_id) {
+            if let Ok(mut json) = serde_json::from_str::<serde_json::Value>(&payload_raw) {
+                if replace_json_id(&mut json, old_id, new_id) {
+                    let updated = serde_json::to_string(&json)?;
+                    tx.execute(
+                        "UPDATE sync_queue SET payload_json = ?2 WHERE id = ?1",
+                        params![qid, updated],
+                    )?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn upsert_calendar_conn(conn: &rusqlite::Connection, cal: &CalendarRecord) -> Result<(), AppError> {
+    let default_json = serde_json::to_string(&cal.default_reminders)?;
+    let all_day_json = serde_json::to_string(&cal.all_day_default_reminders)?;
+    conn.execute(
+        "INSERT INTO calendars (
+            id, summary, description, time_zone, color_id, background_color, foreground_color,
+            access_role, is_primary, is_selected, default_reminders_json, all_day_default_reminders_json,
+            sync_token, etag, provenance, updated_at, deleted_at
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)
+         ON CONFLICT(id) DO UPDATE SET
+            summary = excluded.summary,
+            description = excluded.description,
+            time_zone = excluded.time_zone,
+            color_id = excluded.color_id,
+            background_color = excluded.background_color,
+            foreground_color = excluded.foreground_color,
+            access_role = excluded.access_role,
+            is_primary = excluded.is_primary,
+            is_selected = excluded.is_selected,
+            default_reminders_json = excluded.default_reminders_json,
+            all_day_default_reminders_json = excluded.all_day_default_reminders_json,
+            sync_token = excluded.sync_token,
+            etag = excluded.etag,
+            provenance = excluded.provenance,
+            updated_at = excluded.updated_at,
+            deleted_at = excluded.deleted_at",
+        params![
+            cal.id,
+            cal.summary,
+            cal.description,
+            cal.time_zone,
+            cal.color_id,
+            cal.background_color,
+            cal.foreground_color,
+            cal.access_role.as_str(),
+            i64::from(cal.is_primary),
+            i64::from(cal.is_selected),
+            default_json,
+            all_day_json,
+            cal.sync_token,
+            cal.etag,
+            cal.provenance.as_str(),
+            cal.updated_at,
+            cal.deleted_at,
+        ],
+    )?;
+    Ok(())
+}
+
 fn apply_split_plan_in_tx(
     tx: &rusqlite::Transaction<'_>,
     remap_snapshot: &HashMap<String, String>,
+    cal_remap_snapshot: &HashMap<String, String>,
     plan: &SplitPlan,
     now: &str,
 ) -> Result<(), AppError> {
@@ -2023,6 +2342,7 @@ fn apply_split_plan_in_tx(
         if was_remapped {
             ev.id = resolved_id;
         }
+        ev.calendar_id = resolve_id_in_map(cal_remap_snapshot, &ev.calendar_id);
         if let Some(rec_id) = &ev.recurring_event_id {
             let resolved_rec = resolve_id_in_map(remap_snapshot, rec_id);
             if resolved_rec != *rec_id {
@@ -2074,13 +2394,20 @@ fn apply_split_plan_in_tx(
     for orig_op in &plan.queue_ops {
         let mut op = orig_op.clone();
         op.entity_id = resolve_id_in_map(remap_snapshot, &op.entity_id);
-        if !remap_snapshot.is_empty() || adopted_etags.contains_key(&op.entity_id) {
+        if !remap_snapshot.is_empty()
+            || !cal_remap_snapshot.is_empty()
+            || adopted_etags.contains_key(&op.entity_id)
+        {
             if let Ok(mut json) = serde_json::from_str::<serde_json::Value>(&op.payload_json) {
                 let mut changed = false;
                 let mut keys_checked: HashSet<String> = HashSet::new();
-                for old_k in remap_snapshot.keys() {
+                for (old_k, _) in remap_snapshot.iter().chain(cal_remap_snapshot.iter()) {
                     if keys_checked.insert(old_k.clone()) && op.payload_json.contains(old_k.as_str()) {
-                        let resolved_v = resolve_id_in_map(remap_snapshot, old_k);
+                        let resolved_v = if cal_remap_snapshot.contains_key(old_k) {
+                            resolve_id_in_map(cal_remap_snapshot, old_k)
+                        } else {
+                            resolve_id_in_map(remap_snapshot, old_k)
+                        };
                         if replace_json_id(&mut json, old_k, &resolved_v) {
                             changed = true;
                         }

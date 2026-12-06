@@ -83,7 +83,7 @@ fn build_toast_uri(
     instance_start: Option<&str>,
     mins: Option<u32>,
 ) -> String {
-    let mut url = Url::parse("gcalender://toast").expect("valid static base url");
+    let mut url = Url::parse("tempora://toast").expect("valid static base url");
     {
         let mut q = url.query_pairs_mut();
         q.append_pair("action", action);
@@ -208,7 +208,9 @@ pub fn build_tasks_digest_toast_xml(incomplete_count: usize, lang: Language) -> 
 pub fn parse_toast_uri(uri: &str) -> Option<ToastDeepLinkAction> {
     let trimmed = uri.trim().trim_matches('"');
     let parsed = Url::parse(trimmed).ok()?;
-    if !parsed.scheme().eq_ignore_ascii_case("gcalender") {
+    if !parsed.scheme().eq_ignore_ascii_case("tempora")
+        && !parsed.scheme().eq_ignore_ascii_case("gcalender")
+    {
         return None;
     }
     if !parsed

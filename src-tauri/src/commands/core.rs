@@ -24,12 +24,13 @@ use crate::google::sync_worker::{
 };
 use crate::google::tasks_api::{TasksApiClient, GOOGLE_TASKS_API_BASE};
 use crate::models::{
-    normalize_transparency, normalize_visibility, AccessRole, AppError, AppSettings,
-    AppSettingsPatch, Attendee, BootstrapStateDto, CalendarRecord, CreateEventInput,
-    CreateTaskInput, DataChangedPayload, DiscardResultDto, EditScope, EventInstance, EventRecord,
-    EventStatus, FtsSearchResult, MigrationResultDto, OAuthConnectionState, OAuthStatusDto,
-    Provenance, RsvpStatus, SendUpdates, SyncConflictDto, SyncStatusDto, TaskListRecord,
-    TaskRecord, TaskStatus, UpdateCalendarInput, UpdateEventInput, UpdateTaskInput,
+    auto_contrast_foreground, normalize_transparency, normalize_visibility,
+    resolve_calendar_color, AccessRole, AppError, AppSettings, AppSettingsPatch, Attendee,
+    BootstrapStateDto, CalendarRecord, CreateCalendarInput, CreateEventInput, CreateTaskInput,
+    DataChangedPayload, DiscardResultDto, EditScope, EventInstance, EventRecord, EventStatus,
+    FtsSearchResult, MigrationResultDto, OAuthConnectionState, OAuthStatusDto, Provenance,
+    RsvpStatus, SendUpdates, SyncConflictDto, SyncStatusDto, TaskListRecord, TaskRecord,
+    TaskStatus, UpdateCalendarInput, UpdateEventInput, UpdateTaskInput,
 };
 use crate::recurrence::expander::canonical_start_key;
 use crate::recurrence::{
@@ -138,7 +139,10 @@ pub async fn query_event_instances(
         calendars.iter().map(|c| (c.id.clone(), c.clone())).collect();
 
     let effective_ids: Vec<String> = match calendar_ids {
-        Some(ids) => ids,
+        Some(ids) => ids
+            .into_iter()
+            .map(|id| state.db.resolve_calendar_id(&id))
+            .collect(),
         None => calendars
             .into_iter()
             .filter(|c| c.is_selected)
@@ -176,9 +180,10 @@ pub async fn create_event(
     state: State<'_, AppState>,
     input: CreateEventInput,
 ) -> Result<EventInstance, AppError> {
+    let resolved_cal_id = state.db.resolve_calendar_id(&input.calendar_id);
     let cal = state
         .db
-        .get_calendar(&input.calendar_id)?
+        .get_calendar(&resolved_cal_id)?
         .ok_or_else(|| AppError::not_found("Target calendar not found"))?;
     if matches!(
         cal.access_role,
@@ -315,7 +320,8 @@ pub async fn update_event(
             ));
         }
     }
-    if let Some(dest_cal_id) = &input.calendar_id {
+    if let Some(dest_cal_id) = input.calendar_id.as_mut() {
+        *dest_cal_id = state.db.resolve_calendar_id(dest_cal_id);
         let dest_cal = state
             .db
             .get_calendar(dest_cal_id)?
@@ -450,24 +456,168 @@ pub async fn rsvp_event(
 }
 
 #[tauri::command]
+pub async fn create_calendar(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    input: CreateCalendarInput,
+) -> Result<CalendarRecord, AppError> {
+    let summary = input.summary.trim().to_string();
+    if summary.is_empty() {
+        return Err(AppError::validation("Calendar name cannot be empty"));
+    }
+
+    let (color_id, background_color, foreground_color) = resolve_calendar_color(
+        input.color_id.as_deref(),
+        input.background_color.as_deref(),
+        input.foreground_color.as_deref(),
+    );
+    let time_zone = input
+        .time_zone
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| (*state.local_tz).clone());
+
+    let oauth_connected = state
+        .oauth_status
+        .read()
+        .map(|g| matches!(g.state, OAuthConnectionState::Connected | OAuthConnectionState::Expired))
+        .unwrap_or(false);
+    let has_google_cal = state
+        .db
+        .list_calendars()?
+        .iter()
+        .any(|c| c.provenance == Provenance::Google);
+    let provenance = if oauth_connected || has_google_cal {
+        Provenance::Google
+    } else {
+        Provenance::Local
+    };
+
+    let cal = CalendarRecord {
+        id: format!("local_cal_{}", Uuid::new_v4().simple()),
+        summary,
+        description: input.description.unwrap_or_default(),
+        time_zone,
+        color_id,
+        background_color,
+        foreground_color,
+        access_role: AccessRole::Owner,
+        is_primary: false,
+        is_selected: true,
+        default_reminders: Vec::new(),
+        all_day_default_reminders: Vec::new(),
+        provenance,
+        has_sync_token: false,
+        updated_at: now_utc_iso(),
+        sync_token: None,
+        etag: None,
+        deleted_at: None,
+    };
+
+    state.db.upsert_calendar(&cal)?;
+
+    if provenance == Provenance::Google {
+        state.db.enqueue_sync_ops(&[NewSyncQueueOp {
+            txn_group_id: Uuid::new_v4().to_string(),
+            step_index: 0,
+            entity_type: SyncQueueEntity::Calendar,
+            entity_id: cal.id.clone(),
+            action: SyncQueueAction::Create,
+            payload_json: json!({ "calendar": cal }).to_string(),
+        }])?;
+        emit_sync_status(&app, &state);
+        let _ = state.sync_tx.send(SyncSignal::PushNow);
+    }
+
+    emit_data_changed(&app, &["calendars"], "create_calendar");
+    let _ = state.desktop_tx.send(DesktopSignal::RefreshTaskbarAndReminders);
+    Ok(cal)
+}
+
+#[tauri::command]
 pub async fn update_calendar(
     app: AppHandle,
     state: State<'_, AppState>,
     input: UpdateCalendarInput,
 ) -> Result<CalendarRecord, AppError> {
+    let resolved_id = state.db.resolve_calendar_id(&input.calendar_id);
     let mut cal = state
         .db
-        .get_calendar(&input.calendar_id)?
+        .get_calendar(&resolved_id)?
         .ok_or_else(|| AppError::not_found("Calendar not found"))?;
     let was_selected = cal.is_selected;
-    let mut default_reminders_changed = false;
+    let mut google_patch = serde_json::Map::new();
+
+    if let Some(raw_summary) = input.summary {
+        let trimmed = raw_summary.trim().to_string();
+        if trimmed.is_empty() {
+            return Err(AppError::validation("Calendar name cannot be empty"));
+        }
+        if trimmed != cal.summary {
+            cal.summary = trimmed.clone();
+            google_patch.insert("summary".to_string(), json!(trimmed));
+        }
+    }
+
+    if let Some(raw_desc) = input.description {
+        let can_edit_desc =
+            cal.provenance != Provenance::Google || cal.access_role == AccessRole::Owner;
+        if can_edit_desc && raw_desc != cal.description {
+            cal.description = raw_desc.clone();
+            google_patch.insert("description".to_string(), json!(raw_desc));
+        }
+    }
+
+    if input.color_id.is_some() || input.background_color.is_some() || input.foreground_color.is_some()
+    {
+        let (new_cid, new_bg, new_fg) = if input.color_id.is_some() {
+            resolve_calendar_color(
+                input.color_id.as_deref(),
+                input.background_color.as_deref(),
+                input.foreground_color.as_deref(),
+            )
+        } else if let Some(bg) = input.background_color.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            let fg = input
+                .foreground_color
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .unwrap_or_else(|| auto_contrast_foreground(bg).to_string());
+            (None, bg.to_string(), fg)
+        } else {
+            let fg = input
+                .foreground_color
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .unwrap_or_else(|| cal.foreground_color.clone());
+            (cal.color_id.clone(), cal.background_color.clone(), fg)
+        };
+
+        if new_cid != cal.color_id
+            || new_bg != cal.background_color
+            || new_fg != cal.foreground_color
+        {
+            cal.color_id = new_cid;
+            cal.background_color = new_bg;
+            cal.foreground_color = new_fg;
+            google_patch.insert("colorId".to_string(), json!(cal.color_id));
+            google_patch.insert("backgroundColor".to_string(), json!(cal.background_color));
+            google_patch.insert("foregroundColor".to_string(), json!(cal.foreground_color));
+        }
+    }
 
     if let Some(sel) = input.is_selected {
         cal.is_selected = sel;
     }
     if let Some(rules) = input.default_reminders {
-        cal.default_reminders = validate_reminders(&rules)?;
-        default_reminders_changed = true;
+        let validated = validate_reminders(&rules)?;
+        if validated != cal.default_reminders {
+            cal.default_reminders = validated;
+            google_patch.insert("defaultReminders".to_string(), json!(cal.default_reminders));
+        }
     }
     if let Some(all_day_rules) = input.all_day_default_reminders {
         cal.all_day_default_reminders = validate_reminders(&all_day_rules)?;
@@ -475,24 +625,26 @@ pub async fn update_calendar(
     cal.updated_at = now_utc_iso();
     state.db.upsert_calendar(&cal)?;
 
-    if cal.provenance == Provenance::Google && default_reminders_changed {
+    if cal.provenance == Provenance::Google && !google_patch.is_empty() {
+        google_patch.insert("accessRole".to_string(), json!(cal.access_role.as_str()));
         state.db.enqueue_sync_ops(&[NewSyncQueueOp {
             txn_group_id: Uuid::new_v4().to_string(),
             step_index: 0,
             entity_type: SyncQueueEntity::Calendar,
             entity_id: cal.id.clone(),
             action: SyncQueueAction::Patch,
-            payload_json: json!({
-                "defaultReminders": cal.default_reminders,
-            })
-            .to_string(),
+            payload_json: serde_json::Value::Object(google_patch).to_string(),
         }])?;
         emit_sync_status(&app, &state);
         let _ = state.sync_tx.send(SyncSignal::PushNow);
     }
 
     // Lazy-sync when a previously unchecked Google calendar without syncToken is checked on.
-    if cal.provenance == Provenance::Google && !was_selected && cal.is_selected && !cal.has_sync_token
+    if cal.provenance == Provenance::Google
+        && !was_selected
+        && cal.is_selected
+        && !cal.has_sync_token
+        && !cal.id.starts_with("local_cal_")
     {
         let _ = state.sync_tx.send(SyncSignal::SyncCalendar(cal.id.clone()));
     }
@@ -500,6 +652,24 @@ pub async fn update_calendar(
     emit_data_changed(&app, &["calendars", "events"], "update_calendar");
     let _ = state.desktop_tx.send(DesktopSignal::RefreshTaskbarAndReminders);
     Ok(cal)
+}
+
+#[tauri::command]
+pub async fn delete_calendar(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    calendar_id: String,
+) -> Result<(), AppError> {
+    let cal = state.db.delete_calendar_atomically(&calendar_id)?;
+    if cal.provenance == Provenance::Google {
+        if !cal.id.starts_with("local_cal_") {
+            let _ = state.sync_tx.send(SyncSignal::PushNow);
+        }
+        emit_sync_status(&app, &state);
+    }
+    emit_data_changed(&app, &["calendars", "events"], "delete_calendar");
+    let _ = state.desktop_tx.send(DesktopSignal::RefreshTaskbarAndReminders);
+    Ok(())
 }
 
 #[tauri::command]

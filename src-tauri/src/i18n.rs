@@ -23,7 +23,7 @@ pub struct NativeStrings {
 }
 
 pub const ID_STRINGS: NativeStrings = NativeStrings {
-    tray_open: "Buka GCalender",
+    tray_open: "Buka Tempora",
     tray_quick_add: "Tambah Cepat ({shortcut})",
     tray_sync_now: "Sinkronkan Sekarang",
     tray_quit: "Keluar",
@@ -45,7 +45,7 @@ pub const ID_STRINGS: NativeStrings = NativeStrings {
 };
 
 pub const EN_STRINGS: NativeStrings = NativeStrings {
-    tray_open: "Open GCalender",
+    tray_open: "Open Tempora",
     tray_quick_add: "Quick-Add ({shortcut})",
     tray_sync_now: "Sync Now",
     tray_quit: "Quit",

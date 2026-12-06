@@ -64,8 +64,10 @@ pub fn window_label(kind: WindowKind) -> &'static str {
 pub fn should_open_main_on_startup(args: &[String]) -> bool {
     !args.iter().any(|raw| {
         let cleaned = raw.trim().trim_matches('"');
+        let lower = cleaned.to_ascii_lowercase();
         cleaned.eq_ignore_ascii_case("--minimized")
-            || cleaned.to_ascii_lowercase().starts_with("gcalender://")
+            || lower.starts_with("tempora://")
+            || lower.starts_with("gcalender://")
     })
 }
 
@@ -192,7 +194,7 @@ fn build_popover_window(app: &AppHandle, visible: bool) -> Result<WebviewWindow,
     let (x, y, w, h) = popover_bounds(app);
     let bg = resolve_window_bg_color(app);
     let win = WebviewWindowBuilder::new(app, "popover", WebviewUrl::App("popover.html".into()))
-        .title("GCalender")
+        .title("Tempora")
         .inner_size(w, h)
         .position(x, y)
         .decorations(false)
@@ -336,7 +338,7 @@ fn build_or_focus_on_main(
     match kind {
         WindowKind::Main => {
             WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
-                .title("GCalender")
+                .title("Tempora")
                 .inner_size(1200.0, 780.0)
                 .min_inner_size(720.0, 560.0)
                 .decorations(true)
@@ -356,7 +358,7 @@ fn build_or_focus_on_main(
                 "quickadd",
                 WebviewUrl::App("quickadd.html".into()),
             )
-            .title("GCalender Quick-Add")
+            .title("Tempora Quick-Add")
             .inner_size(w, h)
             .position(x, y)
             .decorations(false)
