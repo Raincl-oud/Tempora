@@ -1,4 +1,4 @@
-# Design System: GCalender (GM3 + Operate Mode)
+# Design System: Tempora (GM3 + Operate Mode)
 
 ## Visual World & Surface Mode
 - **Mode:** `Operate` — task efficiency, rapid schedule scanning, unmistakable hierarchy, zero visual noise.

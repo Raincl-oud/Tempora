@@ -9,8 +9,8 @@
 Native Win32/Direct2D taskbar countdown · Keep-alive tray popover · Exact Google Calendar multi-reminder parity · Offline-first 2-way sync
 
 <p>
-  <a href="https://github.com/Raincl-oud/Tempora/releases/tag/v0.31.10">
-    <img src="https://img.shields.io/badge/version-v0.31.10-1A73E8?style=flat-square" alt="Version v0.31.10" />
+  <a href="https://github.com/Raincl-oud/Tempora/releases/tag/v0.37.16">
+    <img src="https://img.shields.io/badge/version-v0.37.16-1A73E8?style=flat-square" alt="Version v0.37.16" />
   </a>
   <img src="https://img.shields.io/badge/platform-Windows%2011%20x64-0078D4?style=flat-square&logo=windows11&logoColor=white" alt="Windows 11" />
   <img src="https://img.shields.io/badge/Tauri-v2-24C8DB?style=flat-square&logo=tauri&logoColor=white" alt="Tauri v2" />
@@ -41,7 +41,7 @@ Native Win32/Direct2D taskbar countdown · Keep-alive tray popover · Exact Goog
 
 ## Why Tempora?
 
-Browser tabs bury your schedule and burn hundreds of megabytes of RAM just to keep a calendar open. **Tempora** (bundled as `GCalender`) brings authentic **Google Calendar Material 3 (GM3)** to Windows 11 as a native desktop app that stays under **50 MB idle background RAM**, lives directly on your Windows 11 taskbar, and keeps working seamlessly offline.
+Browser tabs bury your schedule and burn hundreds of megabytes of RAM just to keep a calendar open. **Tempora** brings authentic **Google Calendar Material 3 (GM3)** to Windows 11 as a native desktop app that stays under **50 MB idle background RAM**, lives directly on your Windows 11 taskbar, and keeps working seamlessly offline.
 
 ---
 
@@ -191,7 +191,7 @@ npm run tauri build
 ```
 
 > [!NOTE]
-> The production installer is generated at `src-tauri/target/release/bundle/nsis/GCalender_<version>_x64-setup.exe` with `deskband11lib.dll` bundled automatically via `src-tauri/build.rs`.
+> The production installer is generated at `src-tauri/target/release/bundle/nsis/Tempora_<version>_x64-setup.exe` with `deskband11lib.dll` bundled automatically via `src-tauri/build.rs`.
 
 ---
 
